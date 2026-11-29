@@ -168,6 +168,40 @@ search. This needs no new infrastructure at all - see `DECISIONS.md`.
   guardrail-triggered handoffs (FR-C510) distinctly from a normal staff
   takeover, so staff know which tickets are actually waiting on a human.
 
+### I.2 Smarter assistant (added 2026-11-29, after live testing)
+Reported live: asking for "Bangladesh packages" got a sentence, not the
+package cards with Buy Now; the assistant couldn't look at the
+customer's own orders ("my latest order"). FR-C502-C505's keyword
+stuffing (match the raw message against titles) was the cause - it never
+matched "বাংলাদেশের প্যাকেজ" or "Bangladeshi sim". Still plain SQL, no
+vector DB (DECISIONS.md).
+
+- **FR-C513 Tool-calling assistant.** The model calls kb_svc tools with
+  structured arguments instead of the service guessing: `search_packages`
+  (country by English name - the model normalises Bengali/demonyms/ISO
+  codes; filters for budget, data, days, unlimited; sorting; includes
+  regional packages covering the country), `get_my_orders` / `get_order`
+  (the ticket owner's OWN orders only - status, eSIM status, data usage;
+  never for a guest), `search_help` (FAQ). Up to 4 tool rounds, the last
+  12 thread messages as history (earlier cards spelled out by name), the
+  customer's language for the reply. One run per ticket at a time; a run
+  that finds the newest message already answered stays quiet. Shows
+  "Support is typing…" while it works.
+- **FR-C514 PRODUCT_LIST messages.** New `MessageType.PRODUCT_LIST` +
+  `support_message_products` link table (message_id, product_id,
+  position): one message carries up to 20 package cards, live (current
+  price/availability), not a snapshot. Serialized as `shared_products`.
+  A single recommendation still uses PRODUCT_SHARE.
+- **FR-C515 Buy Now from a chat card.** Every package card (PRODUCT_SHARE
+  and each PRODUCT_LIST item) has a Buy Now button -> the package page
+  with `?buy=1`, which starts the purchase flow immediately (login first
+  if signed out, then resumes). Long lists fold to 5 with "Show all N".
+- **FR-C516 AI order cards.** The AI can attach ORDER_SHARE cards (up to
+  5) for orders its own tool call returned; post_message re-checks the
+  order belongs to the ticket's customer (`_check_ticket_owner_order`).
+  An AI answer leaves the ticket ANSWERED (waiting on the customer); a
+  handoff moves it back to OPEN.
+
 ## J. Mobile (separate repo, built second)
 Tracked in `Triptel-flutter/docs/Functional_Requirements.md` as its own
 FR range, `blocked` until the corresponding web FR here is live on beta.

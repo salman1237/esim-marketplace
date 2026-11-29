@@ -88,12 +88,19 @@
   the canned handoff message and sets `ai_enabled = false` - it does not
   retry phrasing the same action more cautiously.
 - The AI **may** recommend packages (public catalog data, same visibility
-  rule as sharing a product in chat already has) and answer from
-  `faq_articles` content or the ticket's own linked order (FR-C502/503/504
-  - plain keyword SQL, no embedding model - see Architecture.md). It must
-  not answer a question the retrieved context doesn't actually support by
-  guessing - "I'm not sure, let me get a team member" is the correct
-  fallback over a fabricated answer.
+  rule as sharing a product in chat already has), answer from
+  `faq_articles`, and read the **ticket owner's own orders** (buyer or
+  beneficiary - FR-C513; never another customer's, never for a guest
+  ticket). It must not answer a question its tool results don't actually
+  support by guessing - "I'm not sure, let me get a team member" is the
+  correct fallback over a fabricated answer.
+- A card the AI posts must come from its own tool results in that same
+  run (refs mapped back to ids; anything else dropped), and post_message
+  re-checks it on top. Don't "simplify" either layer away - each was
+  proven to catch the case on its own (test_ai_svc.py).
+- Every price the AI states or shows is EUR - including rows a supplier
+  labels "USD" (CLAUDE.md hard constraint); cards convert for display.
+  PROCESSING is never described as a failure.
 - `ai_enabled` only goes `true -> false` automatically. It never goes
   `false -> true` automatically (FR-C509/FR-C510 are deliberately one-way);
   only the explicit staff action in FR-C511 turns it back on. This is the

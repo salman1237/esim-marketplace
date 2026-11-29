@@ -485,7 +485,38 @@ Session log. Read first at session start, update last at session end.
   what actually shipped. Nothing was reverted; merging or closing #8 is
   up to the user.
 
+- 2026-11-29 — **AI assistant made genuinely useful: FR-C513-C516.**
+  Reported live by the user: "Bangladesh packages" got a sentence, not
+  the cards with Buy Now, and it couldn't look at "my latest order".
+  Root cause: kb_svc keyword-matched the raw message against product
+  titles - a Bengali message or "Bangladeshi" never matches, and the
+  only order it ever saw was the ticket's single linked one. Rebuilt as
+  a tool-calling loop (search_packages with country/filters/sort incl.
+  regional packages; get_my_orders/get_order for the ticket owner's own
+  orders with eSIM status + cached usage; search_help), thread history,
+  reply in the customer's language. New PRODUCT_LIST message type (one
+  message, up to 20 live cards), Buy Now on every package card -> the
+  package page with ?buy=1 which opens the purchase flow, AI order
+  cards. Cards are allowed only for refs the model's own tools returned
+  (+ post_message re-checks); both layers proven non-vacuous separately.
+  **Tested against the real gpt-5-mini** on a seeded copy of the
+  Bangladesh catalog, 13 scenarios - and that run found three things the
+  mocked tests couldn't: it diagnosed "installed but no internet" from
+  the newest (still-processing) order instead of the customer's ACTIVE
+  eSIM; it offered guests an order lookup it can't do; it leaked its
+  internal refs ("P5") into the text. All three fixed (prompt + a
+  code-level ref->label safety net) and re-verified with the real model.
+  Latency 5-8s with tool rounds (typing indicator shown throughout).
+  Also fixed while here: AI answers now leave the ticket ANSWERED instead
+  of OPEN (a handled chat no longer clutters "needs a reply"); handoff
+  moves it back to OPEN; Bengali handoff message for Bengali customers.
+  **Honest gap:** the card list / Buy Now / ?buy=1 frontend is verified
+  by `npm run build` only - not clicked through in a browser.
+
 ## Blocked / needs confirming during build (not blocking the harness itself)
+- The mobile app doesn't render PRODUCT_LIST yet - `Triptel-flutter`'s
+  chat FRs are still blocked/not started; `docs/API.md` there documents
+  the new message type so the mobile build targets it.
 - PR #8 (prod pgvector image swap) is open, unmerged, and no longer
   required by the AI assistant as actually shipped (simplified to plain
   keyword SQL) - the user's call whether to merge anyway or close it.

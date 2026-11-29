@@ -1,6 +1,33 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-11-29 — AI assistant: tool calling instead of keyword-stuffed context
+**What I did:** replaced kb_svc.build_context() (keyword-match the raw
+message, paste matches into the prompt) with a tool-calling loop - the
+model calls search_packages / get_my_orders / get_order / search_help
+with structured arguments. **Why:** reported live by the user - "show me
+Bangladesh packages" came back as a sentence with no cards, and the
+assistant had no way to see the customer's own orders. Root cause
+confirmed: a Bengali message or "Bangladeshi" never keyword-matches a
+product title, and the old design only ever saw the ticket's single
+linked order. Still plain SQL, still no vector DB/embedding model - the
+2026-11-29 simplification below stands; what changed is who decides
+what to look up. Verified with the real gpt-5-mini on a seeded copy of
+the catalog across 13 kinds of questions (Bengali/English/Banglish,
+filters, follow-ups, order status, data left, troubleshooting, refunds,
+guests, unknown destinations) before shipping.
+**Judgment calls inside it:** (1) cards are allowed only for refs the
+model's own tool calls returned (short refs, not UUIDs - also ~1-2s
+faster); (2) several packages go in ONE PRODUCT_LIST message via a link
+table rather than one message per package (18 Bangladesh packages would
+flood the thread) and rather than a JSON snapshot (cards stay live);
+(3) an AI answer marks the ticket ANSWERED so a handled chat doesn't sit
+in staff's "needs a reply" queue, a handoff marks it OPEN; (4) the
+canned handoff message stays canned (never the model's own text), now
+in Bengali when the customer wrote Bengali. **Revisit if:** answers get
+slow under load (each tool round is a model call; 5-8s measured) - first
+lever is fewer rounds, not a bigger model.
+
 ## 2026-11-29 — AI assistant simplified to plain keyword SQL, no vector DB, no embedding model
 **What I did:** replaced the pgvector/`kb_chunks`/embedding-based
 retrieval design (FR-C501-C505, originally designed 2026-11-20) with

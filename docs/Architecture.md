@@ -124,7 +124,7 @@ triggered *after* that commit, not a branch inside it:
 customer message committed -> broadcast (existing)
         |
         v  (background task, only if ai_enabled)
-  kb_svc.build_context() -> ai_svc.reply() -> support_svc.post_message()
+  ai_svc.reply() <-> kb_svc tools (loop) -> support_svc.post_message()
   (sender_type=AI)       -> commit -> broadcast (same FR-C105 path)
 ```
 
@@ -138,23 +138,41 @@ WS push, email fallback (if ever extended to AI messages), serialization.
 this doc specified a pgvector knowledge base (`kb_chunks`) with
 embedding-based semantic retrieval. The user said that's more than this
 feature needs - "its enough to fetch details from database & chat with
-the customer" - so `kb_svc.py` instead runs plain keyword-filtered SQL
-directly against existing/small new tables, no embedding step, no
-vector column, no second model:
-- `find_products()` - `ILIKE` on product title/description, optional
-  country filter, same visibility rule `GET /catalog/products` already
-  enforces (active, enabled supplier) - not a new catalog read path.
-- `find_faq()` - `ILIKE` on the new `faq_articles` table's
-  title/body/tags.
-- `ticket_order_context()` - if the ticket names an order, its own
-  status/product/eSIM summary (same fields `GET /orders/{id}` already
-  exposes) - the AI answers "what's my order status" from data it
-  actually has, not a mined history of other tickets.
-- `build_context()` assembles these into one compact text block for the
-  prompt. No ranking/relevance scoring beyond the plain SQL filters above
-  - add one only if a real quality problem shows up (YAGNI, matching this
-  project's existing pattern of not building for a problem that isn't
-  confirmed yet).
+the customer" - so `kb_svc.py` runs plain SQL directly against existing
+tables plus a small new `faq_articles` table: no embedding step, no
+vector column, no second model.
+
+**The model asks; the service doesn't guess (FR-C513, 2026-11-29).** The
+first version keyword-matched the raw customer message against product
+titles and stuffed the matches into the prompt. Live, that failed the
+most common question there is: "বাংলাদেশের প্যাকেজ" / "Bangladeshi sim"
+matched nothing, and the AI couldn't see the customer's orders at all.
+Now `ai_svc.py` runs a tool-calling loop (Azure Chat Completions
+`tools`, up to 4 rounds) and the model calls kb_svc functions with
+structured arguments:
+- `search_packages(country, filters, sort)` - the model passes the
+  country's English name (it normalises Bengali, demonyms, ISO codes;
+  kb_svc also strips demonym suffixes as a fallback). Same visibility
+  rule as the catalog listing; also returns regional packages whose
+  `coverage_country_isos` include the country, after the country's own.
+- `get_my_orders` / `get_order` - the ticket owner's own orders (buyer or
+  beneficiary, esims.py's rule), with eSIM status and cached usage from
+  `esim_telemetry`. Nothing for a guest ticket.
+- `search_help` - `faq_articles`, any-keyword match.
+
+**What the model may show is exactly what its tools returned.** Tool
+results carry short refs (P1…, O1…) instead of ids; `ai_svc` maps the
+refs in the final answer back to ids and drops any it didn't hand out.
+Short refs also made answers faster (the model was spending seconds
+writing out 20 UUIDs), and a ref that leaks into the reply text is
+replaced with a readable label before posting. `post_message` then
+re-checks visibility (packages) and that an order belongs to the
+ticket's customer - a refused card is dropped, the text still posts.
+
+**Cards.** Several packages -> one `PRODUCT_LIST` message (link table
+`support_message_products`, so cards stay live); one -> `PRODUCT_SHARE`;
+orders -> one `ORDER_SHARE` each (max 5). The reply text rides on the
+first card's message.
 
 **No new infrastructure at all** - this needs nothing beyond the
 Postgres already deployed and a new small `faq_articles` table via a

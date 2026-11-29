@@ -239,6 +239,19 @@ export function usePackagePurchase(products: Product[]) {
   // back here with ?resume=1 - re-find the same package and continue
   // exactly where they left off, code and all, instead of making them
   // start over having already created an account for nothing.
+  // ?buy=1 - a "Buy now" button elsewhere (the support chat's package
+  // cards, FR-C515) landed here meaning "start buying this package", so
+  // start the same flow the page's own Buy Now button would. Only on a
+  // single-package page; a signed-out visitor goes through the usual
+  // login-then-resume path inside buyNow.
+  React.useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("buy") !== "1") return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (products.length !== 1) return;
+    buyNow(products[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   React.useEffect(() => {
     if (new URLSearchParams(window.location.search).get("resume") !== "1") return;
     const token = localStorage.getItem("esim_token");

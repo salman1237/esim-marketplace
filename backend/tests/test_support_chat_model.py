@@ -147,7 +147,7 @@ async def test_serialize_message_includes_the_authors_avatar_url(db_session):
     msg = SupportMessage(ticket_id=ticket.id, author_id=user.id, is_staff=False, body="hi")
     db_session.add(msg)
     await db_session.commit()
-    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product"])
+    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product", "shared_products"])
 
     data = serialize_message(msg, author_name=user.username, author_avatar_url="https://example.com/me.png")
     assert data["author_avatar_url"] == "https://example.com/me.png"
@@ -162,7 +162,7 @@ async def test_a_staff_messages_avatar_is_hidden_same_as_their_name(db_session):
     msg = SupportMessage(ticket_id=ticket.id, author_id=staff.id, is_staff=True, body="how can we help?")
     db_session.add(msg)
     await db_session.commit()
-    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product"])
+    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product", "shared_products"])
 
     data = serialize_message(msg, author_name=staff.username, author_avatar_url="https://example.com/staff.png")
     assert data["author"] == "Support"
@@ -177,7 +177,7 @@ async def test_a_user_with_no_avatar_gets_none_not_a_generated_one(db_session):
     msg = SupportMessage(ticket_id=ticket.id, author_id=user.id, is_staff=False, body="hi")
     db_session.add(msg)
     await db_session.commit()
-    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product"])
+    await db_session.refresh(msg, attribute_names=["attachments", "shared_order", "shared_product", "shared_products"])
 
     data = serialize_message(msg, author_name=user.username, author_avatar_url=None)
     assert data["author_avatar_url"] is None

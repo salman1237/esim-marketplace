@@ -13,7 +13,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Integer, String, Table, Text
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -54,6 +54,24 @@ class MessageType(str, enum.Enum):
     TEXT = "TEXT"
     ORDER_SHARE = "ORDER_SHARE"
     PRODUCT_SHARE = "PRODUCT_SHARE"
+    # Several packages in one message (FR-C514) - the AI answering "show me
+    # Bangladesh packages" with every matching card in one bubble, instead
+    # of one PRODUCT_SHARE message per package flooding the thread.
+    PRODUCT_LIST = "PRODUCT_LIST"
+
+
+# The packages a PRODUCT_LIST message carries, in display order. A link
+# table rather than a JSON array so the cards stay live (current price,
+# current availability) instead of a snapshot from when the message was
+# sent. A deleted product just drops out of the list - the message itself
+# stays readable, same spirit as shared_product_id's ON DELETE SET NULL.
+support_message_products = Table(
+    "support_message_products",
+    Base.metadata,
+    Column("message_id", String(36), ForeignKey("support_messages.id", ondelete="CASCADE"), primary_key=True),
+    Column("product_id", String(36), ForeignKey("products.id", ondelete="CASCADE"), primary_key=True),
+    Column("position", Integer, nullable=False, default=0),
+)
 
 
 class SupportTicket(Base):
@@ -141,6 +159,12 @@ class SupportMessage(Base):
     attachments = relationship("SupportAttachment", back_populates="message", cascade="all, delete-orphan")
     shared_order = relationship("Order", foreign_keys=[shared_order_id])
     shared_product = relationship("Product", foreign_keys=[shared_product_id])
+    # PRODUCT_LIST only. viewonly: rows are written explicitly (with their
+    # position) by support_svc.post_message, never through this collection.
+    shared_products = relationship(
+        "Product", secondary=support_message_products,
+        order_by=support_message_products.c.position, viewonly=True,
+    )
 
 
 class SupportAttachment(Base):

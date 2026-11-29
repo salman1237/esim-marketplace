@@ -14,13 +14,15 @@ from typing import Iterable, Optional
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
+from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.models.catalog import Product
 from app.models.order import Order
 from app.models.support import (
     MessageType, SenderType, SupportAttachment, SupportMessage, SupportTicket, TicketStatus, new_reference,
+    support_message_products,
 )
 from app.models.user import User, UserRole
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
@@ -190,9 +192,63 @@ async def create_ticket(
     return ticket, message
 
 
+async def _check_ticket_owner_order(db: AsyncSession, ticket: SupportTicket, order_id: str) -> None:
+    """The AI's version of _check_shared_order: it has no User of its own,
+    so the order must belong to the customer who owns this ticket (buyer
+    or beneficiary) - never any other order. A guest ticket has no
+    verified owner, so it can never carry an order card."""
+    if not ticket.user_id:
+        raise SupportError("Sign in to share an order.")
+    order = (await db.execute(
+        select(Order.id).where(
+            Order.id == order_id,
+            (Order.buyer_id == ticket.user_id) | (Order.beneficiary_id == ticket.user_id),
+        )
+    )).scalar_one_or_none()
+    if not order:
+        raise SupportError("You can only share your own order.")
+
+
+async def _visible_product_ids(db: AsyncSession, product_ids: list[str]) -> set[str]:
+    enabled = await get_enabled_suppliers(db)
+    rows = (await db.execute(
+        select(Product.id).where(
+            Product.id.in_(product_ids), Product.is_active == True,
+            supplier_visible_filter(Product.supplier_reference, enabled),
+        )
+    )).scalars().all()
+    return set(rows)
+
+
+MAX_PRODUCTS_PER_LIST = 20
+
+
+def thread_load_options() -> list:
+    """Everything serialize_message() touches, eager-loaded - an unloaded
+    relationship hit during async serialization raises MissingGreenlet.
+    Shared by every loader of a full thread (support.py's authed and
+    guest ticket loaders, ai_svc's history load) so they can't drift."""
+    return [
+        selectinload(SupportTicket.messages).selectinload(SupportMessage.attachments),
+        selectinload(SupportTicket.messages)
+        .selectinload(SupportMessage.shared_order)
+        .selectinload(Order.product),
+        selectinload(SupportTicket.messages)
+        .selectinload(SupportMessage.shared_order)
+        .selectinload(Order.esim_profile),
+        selectinload(SupportTicket.messages)
+        .selectinload(SupportMessage.shared_product)
+        .selectinload(Product.country),
+        selectinload(SupportTicket.messages)
+        .selectinload(SupportMessage.shared_products)
+        .selectinload(Product.country),
+    ]
+
+
 async def post_message(
     db: AsyncSession, ticket: SupportTicket, author: Optional[User], *, body: str, attachments: list[dict],
     shared_order_id: Optional[str] = None, shared_product_id: Optional[str] = None,
+    shared_product_ids: Optional[list[str]] = None,
     sender_type: Optional[SenderType] = None,
 ) -> SupportMessage:
     """Adds a message and moves the ticket to whoever it now waits on.
@@ -214,13 +270,21 @@ async def post_message(
     `ai_enabled = false` directly when its guardrail fires (FR-C510),
     since that's a different trigger (the AI's own refusal, not a human
     taking over) from this generic post-a-message path.
+
+    `shared_product_ids` (FR-C514) carries several packages in one
+    PRODUCT_LIST message, in the given order; ids that aren't visible
+    catalog products are dropped, not trusted. An AI-authored order share
+    is checked against the ticket's own customer (_check_ticket_owner_
+    order), since the AI has no User of its own.
     """
-    if shared_order_id and shared_product_id:
+    shared_product_ids = [p for p in dict.fromkeys(shared_product_ids or []) if p][:MAX_PRODUCTS_PER_LIST]
+    if sum(bool(x) for x in (shared_order_id, shared_product_id, shared_product_ids)) > 1:
         raise SupportError("A message can share an order or a package, not both.")
-    if shared_order_id and author is None:
+    is_ai = sender_type == SenderType.AI
+    if shared_order_id and author is None and not is_ai:
         raise SupportError("Sign in to share an order.")
     body = (body or "").strip()
-    if not body and not attachments and not shared_order_id and not shared_product_id:
+    if not body and not attachments and not shared_order_id and not shared_product_id and not shared_product_ids:
         raise SupportError("Write a message or attach a file.")
     if len(body) > MAX_BODY_CHARS:
         raise SupportError("That message is too long.")
@@ -234,11 +298,20 @@ async def post_message(
 
     message_type = MessageType.TEXT
     if shared_order_id:
-        await _check_shared_order(db, author, shared_order_id)
+        if is_ai:
+            await _check_ticket_owner_order(db, ticket, shared_order_id)
+        else:
+            await _check_shared_order(db, author, shared_order_id)
         message_type = MessageType.ORDER_SHARE
     elif shared_product_id:
         await _check_shared_product(db, shared_product_id)
         message_type = MessageType.PRODUCT_SHARE
+    elif shared_product_ids:
+        visible = await _visible_product_ids(db, shared_product_ids)
+        shared_product_ids = [p for p in shared_product_ids if p in visible]
+        if not shared_product_ids:
+            raise SupportError("None of those packages are available.")
+        message_type = MessageType.PRODUCT_LIST
 
     message = SupportMessage(
         ticket_id=ticket.id,
@@ -255,14 +328,22 @@ async def post_message(
 
     for item in attachments:
         db.add(SupportAttachment(message_id=message.id, **item))
+    if shared_product_ids:
+        await db.execute(insert(support_message_products).values([
+            {"message_id": message.id, "product_id": pid, "position": i}
+            for i, pid in enumerate(shared_product_ids)
+        ]))
 
     now = datetime.now(timezone.utc)
     ticket.last_message_at = now
     # Whoever spoke last decides who it waits on. A customer replying to a
     # resolved ticket reopens it, which is the case that matters: a problem
-    # that comes back must not stay marked done.
-    ticket.status = TicketStatus.ANSWERED if staff else TicketStatus.OPEN
-    if not staff and ticket.resolved_at:
+    # that comes back must not stay marked done. An AI answer leaves it
+    # waiting on the customer like a staff reply would - an answered
+    # ticket shouldn't sit in staff's "needs a reply" queue - and ai_svc
+    # moves it back to OPEN itself when the AI hands off to a human.
+    ticket.status = TicketStatus.ANSWERED if (staff or is_ai) else TicketStatus.OPEN
+    if not staff and not is_ai and ticket.resolved_at:
         ticket.resolved_at = None
     return message
 
@@ -291,7 +372,15 @@ async def broadcast_message(
     this: every ticket/reply broadcast failed the whole request until this
     explicit, awaited refresh was added.
     """
-    await db.refresh(message, attribute_names=["attachments", "shared_order", "shared_product"])
+    await db.refresh(message, attribute_names=["attachments", "shared_order", "shared_product", "shared_products"])
+    if message.shared_products:
+        # One query for every card's country (the click target), not one
+        # refresh per package - a list can hold 20.
+        await db.execute(
+            select(Product).options(selectinload(Product.country))
+            .where(Product.id.in_([p.id for p in message.shared_products]))
+            .execution_options(populate_existing=True)
+        )
     if message.shared_order:
         # serialize_shared_order() also reaches into order.product.title_en
         # and order.esim_profile.id (for the card's click target) - two more
@@ -373,7 +462,10 @@ def serialize_shared_product(product: Optional[Product]) -> Optional[dict]:
         "validity_days": product.validity_days,
         "is_unlimited": product.is_unlimited,
         "retail_price": str(product.retail_price),
-        "currency": product.currency,
+        # Every stored amount is EUR (CLAUDE.md hard constraint), including
+        # rows a supplier labels "USD" - the client converts for display.
+        "currency": settings.BASE_CURRENCY,
+        "country_name": product.country.name_en if product.country else None,
         # Combined with "id" above, the card's click target is the
         # package's own page (explore/[slug]/[productId]/page.tsx) - same
         # slug GET /catalog/countries already computes (catalog.py's
@@ -430,6 +522,8 @@ def serialize_message(
         "message_type": message.message_type.value,
         "shared_order": serialize_shared_order(message.shared_order),
         "shared_product": serialize_shared_product(message.shared_product),
+        # PRODUCT_LIST (FR-C514) - every card, in the order they were sent.
+        "shared_products": [serialize_shared_product(p) for p in (message.shared_products or [])],
         # isoformat string, not a raw datetime: this dict is also sent
         # straight through websocket.send_json() in broadcast_message,
         # which uses plain json.dumps and has no datetime encoder (unlike

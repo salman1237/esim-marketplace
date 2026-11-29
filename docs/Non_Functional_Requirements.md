@@ -34,10 +34,11 @@ Not `passing` until it clears the bars that apply to it.
 - Text contrast meets WCAG AA in both the customer and staff bubble colors.
 
 ## AI assistant (RAG)
-- Auto-reply (FR-C508) posts within **~3-5s** of the triggering customer
-  message under normal load - slower than the WS push itself, but the
-  customer should see *something* happen within one short wait, not a
-  silent gap before the first reply.
+- Auto-reply (FR-C508) posts within **~3-8s** of the triggering customer
+  message (measured with the real model, 2026-11-29: ~2.5s for a greeting,
+  5-8s when it searches packages or orders first - each tool round is a
+  model call). "Support is typing…" shows the whole time, re-sent each
+  tool round, so there's never a silent gap.
 - A guardrail refusal (FR-C510) must trigger **before** any fabricated
   account-specific claim is sent, never as a correction after the fact -
   the check runs on the model's structured output before `post_message`

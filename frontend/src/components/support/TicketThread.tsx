@@ -129,11 +129,13 @@ function SharedProductCard({ product }: { product: any }) {
     );
   }
   const dataLabel = product.is_unlimited ? "Unlimited" : `${Number(product.data_amount_gb)} GB`;
-  // Clickable straight to the package's own page
-  // (explore/[slug]/[productId]/page.tsx) - title, description and Buy
-  // Now all live there, not just the generic destination listing. Public,
-  // no auth needed, so this works identically for a customer and staff.
-  const content = (
+  // The card opens the package's own page (explore/[slug]/[productId]) -
+  // title, description, share - and Buy Now lands on that same page with
+  // ?buy=1, which starts the purchase flow straight away (login first if
+  // signed out, then it resumes). New tab, so the chat stays open. Public,
+  // no auth needed, so it works the same for a customer and for staff.
+  const page = product.country_slug ? `/explore/${product.country_slug}/${product.id}` : null;
+  const info = (
     <>
       <Package className="w-4 h-4 text-brand-500 shrink-0" />
       <div className="min-w-0 flex-1">
@@ -143,25 +145,78 @@ function SharedProductCard({ product }: { product: any }) {
       <div className="text-[11px] font-bold text-slate-700 shrink-0">
         {formatPrice(Number(product.retail_price))}
       </div>
-      {product.country_slug && <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />}
     </>
   );
-  if (product.country_slug) {
+  return (
+    <div className="mt-2 rounded-xl border border-gray-200 bg-white px-3 py-2 flex items-center gap-2 hover:border-brand-300 transition-colors">
+      {page ? (
+        <Link href={page} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 min-w-0 flex-1">
+          {info}
+        </Link>
+      ) : (
+        <div className="flex items-center gap-2 min-w-0 flex-1">{info}</div>
+      )}
+      {page && (
+        <Link
+          href={`${page}?buy=1`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-[10px] font-bold px-2.5 py-1.5"
+        >
+          Buy now
+        </Link>
+      )}
+    </div>
+  );
+}
+
+const LIST_PREVIEW = 5;
+
+/** FR-C514: a PRODUCT_LIST message - every package the AI found, each a
+ * full card with its own Buy Now. Long lists start folded so one answer
+ * doesn't push the rest of the conversation off screen. */
+function SharedProductList({ products }: { products: any[] }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!products?.length) {
     return (
-      <Link
-        href={`/explore/${product.country_slug}/${product.id}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-2 rounded-xl border border-gray-200 bg-white px-3 py-2 flex items-center gap-2 hover:border-brand-300 hover:bg-brand-50/40 transition-colors"
-      >
-        {content}
-      </Link>
+      <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-slate-500">
+        These packages aren&apos;t available any more.
+      </div>
     );
   }
+  const shown = expanded ? products : products.slice(0, LIST_PREVIEW);
   return (
-    <div className="mt-2 rounded-xl border border-gray-200 bg-white px-3 py-2 flex items-center gap-2">
-      {content}
+    <div>
+      {shown.map((p) => <SharedProductCard key={p.id} product={p} />)}
+      {products.length > LIST_PREVIEW && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-2 text-[11px] font-bold text-brand-600 hover:underline"
+        >
+          {expanded ? "Show fewer" : `Show all ${products.length} packages`}
+        </button>
+      )}
     </div>
+  );
+}
+
+/** Message text with any http(s) link made clickable - the AI sometimes
+ * points at a destination's full listing page. */
+function LinkedText({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s)]+)/g);
+  return (
+    <p className="text-xs text-slate-700 whitespace-pre-wrap break-words">
+      {parts.map((part, i) =>
+        /^https?:\/\//.test(part) ? (
+          <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-brand-600 underline break-all">
+            {part}
+          </a>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        ),
+      )}
+    </p>
   );
 }
 
@@ -181,7 +236,7 @@ export function Thread({ messages }: { messages: any[] }) {
         return (
         <div key={m.id} className={`flex items-end gap-2 ${supportSide ? "justify-start" : "justify-end flex-row-reverse"}`}>
           <Avatar name={m.author} url={m.author_avatar_url} />
-          <div className={`max-w-[80%] rounded-2xl px-4 py-3 border ${
+          <div className={`${m.message_type === "PRODUCT_LIST" ? "w-full max-w-[92%]" : "max-w-[80%]"} rounded-2xl px-4 py-3 border ${
             isAi ? "bg-violet-50 border-violet-200" : m.is_staff ? "bg-white border-gray-200" : "bg-brand-50 border-brand-200"
           }`}>
             <div className="flex items-center gap-2 mb-1">
@@ -194,10 +249,11 @@ export function Thread({ messages }: { messages: any[] }) {
               <span className="text-[10px] text-slate-400">{formatDateTime(m.created_at)}</span>
             </div>
             {m.body && m.body !== "(attachment only)" && (
-              <p className="text-xs text-slate-700 whitespace-pre-wrap break-words">{m.body}</p>
+              <LinkedText text={m.body} />
             )}
             {m.message_type === "ORDER_SHARE" && <SharedOrderCard order={m.shared_order} />}
             {m.message_type === "PRODUCT_SHARE" && <SharedProductCard product={m.shared_product} />}
+            {m.message_type === "PRODUCT_LIST" && <SharedProductList products={m.shared_products} />}
             {m.attachments?.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {m.attachments.map((a: any) => <AttachmentChip key={a.id} attachment={a} />)}

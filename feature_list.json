@@ -172,31 +172,31 @@
     },
     {
       "id": "FR-C502",
-      "behavior": "kb_svc.find_products() - keyword ILIKE search, same visibility rule as GET /catalog/products",
+      "behavior": "kb_svc.search_packages() - country (name/ISO/demonym) + filters + sorting, incl. regional packages covering the country",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "passing",
-      "evidence": "kb_svc.find_products() - keyword ILIKE (OR across keywords, not AND - caught and fixed a real bug where AND made natural phrasing match almost nothing), same visibility rule GET /catalog/products already enforces. Covered by tests/test_kb_svc.py."
+      "evidence": "Superseded the keyword find_products() (2026-11-29, see FR-C513). 6 search tests in tests/test_kb_svc.py: by name, ISO code and demonym; regional packages after the country's own; price/data/validity/unlimited filters and sort; inactive never returned; unknown country -> error + did_you_mean."
     },
     {
       "id": "FR-C503",
-      "behavior": "kb_svc.find_faq() - keyword ILIKE search over faq_articles",
+      "behavior": "kb_svc.search_help() / find_faq() - any-keyword match over active faq_articles",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "passing",
       "evidence": "kb_svc.find_faq() - same OR-keyword fix, matches faq_articles title/body/tags. Covered by tests/test_kb_svc.py."
     },
     {
       "id": "FR-C504",
-      "behavior": "kb_svc.ticket_order_context() - the ticket's own linked order status/product/eSIM summary",
+      "behavior": "kb_svc.get_my_orders() / get_order() - the ticket owner's own orders with eSIM status and cached usage",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "passing",
-      "evidence": "kb_svc.ticket_order_context() - the ticket's own linked order status/product/eSIM summary, same fields GET /orders/{id} exposes. Covered by tests/test_kb_svc.py."
+      "evidence": "Replaced ticket_order_context() (2026-11-29). tests/test_kb_svc.py: guests get an error; only my own orders, newest first; get_order by order number (case-insensitive) with eSIM status/page; another customer's order looks like it doesn't exist."
     },
     {
       "id": "FR-C505",
-      "behavior": "kb_svc.build_context() - assembles find_products/find_faq/ticket_order_context into one prompt block",
-      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
+      "behavior": "Context for the model: customer signed-in state, ticket subject, the ticket's linked order (ai_svc._context_message) - build_context() removed in favour of tools",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
       "state": "passing",
-      "evidence": "kb_svc.build_context() assembles find_products/find_faq/ticket_order_context into one prompt block. 7/7 tests/test_kb_svc.py pass, including the keyword-cap bug (6->20 words - a longer message was silently losing its real keywords to the cap)."
+      "evidence": "build_context() keyword-stuffing removed (root cause of the reported 'no Bangladesh cards' bug - DECISIONS.md 2026-11-29). Context is now ai_svc._context_message + tool calls; covered by tests/test_ai_svc.py."
     },
     {
       "id": "FR-C506",
@@ -246,6 +246,34 @@
       "verification": "cd frontend && npm run build",
       "state": "passing",
       "evidence": "SupportTab.tsx queue list shows an 'AI' badge per ai_enabled ticket; LiveTicketThread's forStaff mode shows 'AI-handled' or a 'Hand back to AI' button. FaqAdminPanel.tsx (new) for FR-C501's CRUD, toggled from the Support tab. npm run build clean."
+    },
+    {
+      "id": "FR-C513",
+      "behavior": "Tool-calling AI assistant: search_packages / get_my_orders / get_order / search_help, history, language, one run per ticket",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py tests/test_kb_svc.py",
+      "state": "passing",
+      "evidence": "17 tests in tests/test_ai_svc.py (mocked Azure, scripted tool turns) + 10 in tests/test_kb_svc.py. Non-vacuous: removed the ref allow-list -> test_reply_only_shows_ids_its_own_tools_returned and test_the_ai_can_never_show_another_customers_order both failed; restored. Second layer proven independently: with only the order allow-list removed, post_message's _check_ticket_owner_order still refused the stranger's order and the answer fell back to text. Real-model run (gpt-5-mini, seeded copy of the Bangladesh catalog, 13 scenarios): Bengali 'all packages' -> all 11 cards; '7 day trip' filters; follow-ups use earlier cards; 'latest order' -> order card, PROCESSING described as normal; data left from telemetry; 'installed but no internet' picks the ACTIVE eSIM; refund -> handoff; guest order question -> sign in; unknown country -> clarifying question. 5-8s with tool rounds."
+    },
+    {
+      "id": "FR-C514",
+      "behavior": "PRODUCT_LIST message type + support_message_products link table - up to 20 live package cards in one message",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py -k product_list",
+      "state": "passing",
+      "evidence": "Migration d4e8b1f07a39 (enum value via autocommit_block + link table). test_listing_a_destinations_packages_posts_one_message_with_every_card: one PRODUCT_LIST message, cards in order, country_slug set, currency EUR. thread_load_options() shared by every thread loader so the new relationship is always eager-loaded."
+    },
+    {
+      "id": "FR-C515",
+      "behavior": "Buy Now on every chat package card -> package page ?buy=1 starts the purchase flow; long lists fold to 5",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "TicketThread.tsx SharedProductCard + SharedProductList, LinkedText for URLs; usePackagePurchase handles ?buy=1 (single-package page only, signed-out goes through the existing login-then-resume path). npm run build clean. Not clicked through in a browser this session."
+    },
+    {
+      "id": "FR-C516",
+      "behavior": "AI order cards (up to 5) checked against the ticket's customer; AI answer -> ANSWERED, handoff -> OPEN",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py -k order",
+      "state": "passing",
+      "evidence": "test_latest_order_question_posts_that_orders_card, test_show_me_my_orders_posts_a_card_per_order_text_on_the_first, test_the_ai_can_never_show_another_customers_order; handoff test asserts status OPEN + ai_enabled false; listing test asserts ANSWERED."
     }
   ]
 }

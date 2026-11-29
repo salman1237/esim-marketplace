@@ -16,14 +16,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
 from app.core.logging import get_logger
-from app.models.catalog import Product
-from app.models.order import Order
 from app.models.support import (
     SupportAttachment, SupportMessage, SupportTicket, TicketCategory, TicketStatus,
 )
@@ -39,18 +36,7 @@ UPLOAD_DIR = Path(settings.SUPPORT_UPLOADS_DIR)
 async def _ticket_for(db: AsyncSession, ticket_id: str, user: User) -> SupportTicket:
     ticket = (await db.execute(
         select(SupportTicket)
-        .options(
-            selectinload(SupportTicket.messages).selectinload(SupportMessage.attachments),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_order)
-            .selectinload(Order.product),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_order)
-            .selectinload(Order.esim_profile),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_product)
-            .selectinload(Product.country),
-        )
+        .options(*support_svc.thread_load_options())
         .where(SupportTicket.id == ticket_id)
     )).scalar_one_or_none()
     # Same 404 either way, so ticket ids can't be probed for existence.
@@ -201,7 +187,7 @@ async def create_ticket(
     await support_svc.broadcast_message(db, ticket, message, author=current_user)
     # FR-C508: a brand-new ticket's first message is always from the
     # customer who just opened it - never staff, never AI.
-    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
+    ai_svc.maybe_auto_reply(ticket.id, is_customer_message=True, ai_enabled=ticket.ai_enabled)
 
     notify_svc.notify_background(
         to=current_user.email,
@@ -297,7 +283,7 @@ async def reply(
     # FR-C508: never trigger on staff's own reply - post_message already
     # flipped ai_enabled false for it (FR-C509), and staff replying is
     # exactly the case that should never get an AI reply layered on top.
-    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=not staff, ai_enabled=ticket.ai_enabled)
+    ai_svc.maybe_auto_reply(ticket.id, is_customer_message=not staff, ai_enabled=ticket.ai_enabled)
 
     customer_email = (await db.execute(
         select(User.email).where(User.id == ticket.user_id)
@@ -364,18 +350,7 @@ async def _ticket_for_guest(db: AsyncSession, ticket_id: str, guest_token: str) 
     ticket id and someone else's guest_token look identical to the caller."""
     ticket = (await db.execute(
         select(SupportTicket)
-        .options(
-            selectinload(SupportTicket.messages).selectinload(SupportMessage.attachments),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_order)
-            .selectinload(Order.product),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_order)
-            .selectinload(Order.esim_profile),
-            selectinload(SupportTicket.messages)
-            .selectinload(SupportMessage.shared_product)
-            .selectinload(Product.country),
-        )
+        .options(*support_svc.thread_load_options())
         .where(SupportTicket.id == ticket_id)
     )).scalar_one_or_none()
     if not ticket or not support_svc.owns_ticket(ticket, guest_token=guest_token):
@@ -419,7 +394,7 @@ async def create_guest_ticket(
 
     await db.commit()
     await support_svc.broadcast_message(db, ticket, message, author=None)
-    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
+    ai_svc.maybe_auto_reply(ticket.id, is_customer_message=True, ai_enabled=ticket.ai_enabled)
     author_name, author_avatar_url = _thread_author_guest()
     new_message = support_svc.serialize_message(message, author_name=author_name, author_avatar_url=author_avatar_url)
     return support_svc.serialize_ticket(ticket, messages=[new_message])
@@ -456,7 +431,7 @@ async def reply_as_guest(
 
     await db.commit()
     await support_svc.broadcast_message(db, ticket, message, author=None)
-    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
+    ai_svc.maybe_auto_reply(ticket.id, is_customer_message=True, ai_enabled=ticket.ai_enabled)
 
     new_message = support_svc.serialize_message(message, author_name=author_name, author_avatar_url=author_avatar_url)
     return support_svc.serialize_ticket(ticket, messages=existing_messages + [new_message])
