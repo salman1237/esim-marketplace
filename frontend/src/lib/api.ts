@@ -197,6 +197,16 @@ export const api = {
   },
   resolveTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/resolve`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
   assignTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/assign`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // FR-C511: the only way AI replying resumes once FR-C509/C510 silenced it.
+  resumeAiOnTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/ai-resume`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // FAQ articles (FR-C501) - admin-only CRUD, no embedding step.
+  getFaqArticles: (token: string) => fetchApi("/api/v1/admin/faq", { headers: { Authorization: `Bearer ${token}` } }),
+  createFaqArticle: (token: string, data: { title: string; body: string; tags?: string; is_active?: boolean }) =>
+    fetchApi("/api/v1/admin/faq", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
+  updateFaqArticle: (token: string, id: string, data: { title: string; body: string; tags?: string; is_active?: boolean }) =>
+    fetchApi(`/api/v1/admin/faq/${id}`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
+  deleteFaqArticle: (token: string, id: string) =>
+    fetchApi(`/api/v1/admin/faq/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
 
   // Referrals. Reward credit lands in the REWARD wallet: spendable on
   // eSIMs, never withdrawable.

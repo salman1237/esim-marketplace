@@ -28,7 +28,7 @@ from app.models.support import (
     SupportAttachment, SupportMessage, SupportTicket, TicketCategory, TicketStatus,
 )
 from app.models.user import User
-from app.services import notify_svc, support_svc
+from app.services import ai_svc, notify_svc, support_svc
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/support", tags=["Support"])
@@ -199,6 +199,9 @@ async def create_ticket(
     # was never loaded (added via a bare FK, not the ORM collection), so it
     # has to be fetched once to serialize it below.
     await support_svc.broadcast_message(db, ticket, message, author=current_user)
+    # FR-C508: a brand-new ticket's first message is always from the
+    # customer who just opened it - never staff, never AI.
+    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
 
     notify_svc.notify_background(
         to=current_user.email,
@@ -291,6 +294,10 @@ async def reply(
     # ORM collection) - real-time push, strictly after the commit above, see
     # support_svc.broadcast_message's own docstring and docs/Rules.md.
     await support_svc.broadcast_message(db, ticket, message, author=current_user)
+    # FR-C508: never trigger on staff's own reply - post_message already
+    # flipped ai_enabled false for it (FR-C509), and staff replying is
+    # exactly the case that should never get an AI reply layered on top.
+    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=not staff, ai_enabled=ticket.ai_enabled)
 
     customer_email = (await db.execute(
         select(User.email).where(User.id == ticket.user_id)
@@ -412,6 +419,7 @@ async def create_guest_ticket(
 
     await db.commit()
     await support_svc.broadcast_message(db, ticket, message, author=None)
+    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
     author_name, author_avatar_url = _thread_author_guest()
     new_message = support_svc.serialize_message(message, author_name=author_name, author_avatar_url=author_avatar_url)
     return support_svc.serialize_ticket(ticket, messages=[new_message])
@@ -448,6 +456,7 @@ async def reply_as_guest(
 
     await db.commit()
     await support_svc.broadcast_message(db, ticket, message, author=None)
+    ai_svc.maybe_auto_reply(ticket.id, body, is_customer_message=True, ai_enabled=ticket.ai_enabled)
 
     new_message = support_svc.serialize_message(message, author_name=author_name, author_avatar_url=author_avatar_url)
     return support_svc.serialize_ticket(ticket, messages=existing_messages + [new_message])
@@ -569,3 +578,18 @@ async def assign_to_me(
     ticket.assigned_to_id = current_user.id
     await db.commit()
     return {"status": "success", "assigned_to": current_user.username}
+
+
+@router.post("/tickets/{ticket_id}/ai-resume", dependencies=[Depends(require_admin)])
+async def resume_ai(
+    ticket_id: str,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """FR-C511: the only way AI replying resumes once FR-C509 (staff
+    replied) or FR-C510 (the AI's own guardrail fired) has silenced it -
+    deliberately one-way otherwise (Rules.md: no idle-timeout auto-resume)."""
+    ticket = await _ticket_for(db, ticket_id, current_user)
+    ticket.ai_enabled = True
+    await db.commit()
+    return {"status": "success", "ai_enabled": True}

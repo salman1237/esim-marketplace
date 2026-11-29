@@ -35,6 +35,17 @@ class TicketCategory(str, enum.Enum):
     OTHER = "OTHER"
 
 
+class SenderType(str, enum.Enum):
+    """Explicit, additive alongside the existing `is_staff` bool (FR-C507)
+    - kept rather than replaced so nothing that already reads `is_staff`
+    (serialize_message, the existing staff/customer branching) breaks;
+    the two are always set together in post_message(), never drift
+    independently."""
+    CUSTOMER = "CUSTOMER"
+    STAFF = "STAFF"
+    AI = "AI"
+
+
 class MessageType(str, enum.Enum):
     """Explicit, not inferred from a non-null shared_*_id - see
     docs/Rules.md. TEXT is the default for every existing and ordinary
@@ -73,6 +84,12 @@ class SupportTicket(Base):
     order_id = Column(String(36), ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
 
     assigned_to_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    # FR-C509/C510: true until a staff member actually replies (flips to
+    # false in that same transaction, permanently - no auto-resume) or
+    # the AI itself hits a guardrail trigger (refund/cancel/dispute/order
+    # status - flips immediately, before staff ever look). Only
+    # FR-C511's explicit staff action turns it back on - see Rules.md.
+    ai_enabled = Column(Boolean, default=True, server_default="true", nullable=False)
     # Drives the queue ordering: oldest unanswered first.
     last_message_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False, index=True)
     resolved_at = Column(DateTime(timezone=True), nullable=True)
@@ -105,6 +122,9 @@ class SupportMessage(Base):
     # a staff member's role can change, and that must not rewrite who was
     # speaking as support in an old thread.
     is_staff = Column(Boolean, default=False, nullable=False)
+    # FR-C507, additive alongside is_staff above - see SenderType's own
+    # docstring for why both exist rather than one replacing the other.
+    sender_type = Column(Enum(SenderType), default=SenderType.CUSTOMER, server_default="CUSTOMER", nullable=False)
     body = Column(Text, nullable=False)
     message_type = Column(Enum(MessageType), default=MessageType.TEXT, server_default="TEXT", nullable=False)
     # Real-time chat: sharing an order or a package inline. Both ON DELETE

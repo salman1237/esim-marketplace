@@ -167,85 +167,85 @@
       "id": "FR-C501",
       "behavior": "faq_articles table (title/body/tags/is_active) + admin CRUD - no embedding",
       "verification": "cd backend && python -m pytest tests/test_faq_articles.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "faq_articles table (title/body/tags/is_active) via migration c1a9f3e52b07, no embedding step. Admin CRUD (GET/POST/PUT/DELETE /admin/faq) in admin.py, require_admin-gated. 2/2 tests/test_faq_articles.py pass."
     },
     {
       "id": "FR-C502",
       "behavior": "kb_svc.find_products() - keyword ILIKE search, same visibility rule as GET /catalog/products",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "kb_svc.find_products() - keyword ILIKE (OR across keywords, not AND - caught and fixed a real bug where AND made natural phrasing match almost nothing), same visibility rule GET /catalog/products already enforces. Covered by tests/test_kb_svc.py."
     },
     {
       "id": "FR-C503",
       "behavior": "kb_svc.find_faq() - keyword ILIKE search over faq_articles",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "kb_svc.find_faq() - same OR-keyword fix, matches faq_articles title/body/tags. Covered by tests/test_kb_svc.py."
     },
     {
       "id": "FR-C504",
       "behavior": "kb_svc.ticket_order_context() - the ticket's own linked order status/product/eSIM summary",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "kb_svc.ticket_order_context() - the ticket's own linked order status/product/eSIM summary, same fields GET /orders/{id} exposes. Covered by tests/test_kb_svc.py."
     },
     {
       "id": "FR-C505",
       "behavior": "kb_svc.build_context() - assembles find_products/find_faq/ticket_order_context into one prompt block",
       "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "kb_svc.build_context() assembles find_products/find_faq/ticket_order_context into one prompt block. 7/7 tests/test_kb_svc.py pass, including the keyword-cap bug (6->20 words - a longer message was silently losing its real keywords to the cap)."
     },
     {
       "id": "FR-C506",
       "behavior": "ai_svc.reply() - Claude Haiku 5.5 call with retrieved context + recent thread",
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "ai_svc.reply() - Azure OpenAI gpt-5-mini via httpx (no new SDK dependency), reasoning_effort=low, max_completion_tokens sized for the reasoning-token budget. Degrades to None (no AI reply) when not configured or on any call/parse failure - never a reply pretending to be grounded. Mocked-HTTP tests prove normal/guardrail/malformed-response paths."
     },
     {
       "id": "FR-C507",
       "behavior": "SupportMessage.sender_type (CUSTOMER/STAFF/AI), frontend AI-assistant badge",
       "verification": "cd backend && python -m pytest tests/test_support_chat_model.py && cd ../frontend && npm run build",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "SupportMessage.sender_type (CUSTOMER/STAFF/AI) via the same migration as FR-C501, additive alongside is_staff. serialize_message labels AI messages 'AI Assistant' and never reuses author_name. Frontend: distinct badge + 'support side' bubble placement (is_staff || sender_type===AI) - caught and fixed a real layout bug where AI replies would have rendered on the customer's own side, indistinguishable from their own messages. npm run build clean."
     },
     {
       "id": "FR-C508",
       "behavior": "Auto-reply trigger - new CUSTOMER message + ai_enabled + no prior STAFF message -> background AI reply, broadcast via FR-C105",
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "ai_svc.maybe_auto_reply() wired into all 4 customer/guest write paths in support.py (create_ticket, reply [never on staff's own reply], create_guest_ticket, reply_as_guest). Gating (is_customer_message/ai_enabled) and the fresh-read re-check proven with mocked HTTP + a non-vacuous revert (removed the re-check, confirmed the disabled-ticket test fails, restored)."
     },
     {
       "id": "FR-C509",
       "behavior": "ai_enabled flips true->false permanently on the first STAFF message",
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "post_message() flips ai_enabled false the moment resolved_sender_type is STAFF, same transaction. Non-vacuous: temporarily disabled the flip, confirmed test_first_staff_message_permanently_disables_ai fails, restored."
     },
     {
       "id": "FR-C510",
       "behavior": "Guardrail refusal (refund/cancel/dispute/order-status) posts canned handoff + sets ai_enabled=false immediately",
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "ai_svc.reply()'s guardrail is enforced on the model's structured needs_human field, not its free text - a 'sure, I'll refund you now' reply text is overridden by HANDOFF_MESSAGE whenever needs_human is true. generate_and_post sets ai_enabled=false immediately on a refusal, before any staff reply."
     },
     {
       "id": "FR-C511",
       "behavior": "POST /support/tickets/{id}/ai-resume - staff-only manual hand-back to AI",
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "POST /support/tickets/{id}/ai-resume, require_admin-gated - the only way ai_enabled goes false->true. Tested: customer gets 403, staff flips it back after a prior staff reply disabled it."
     },
     {
       "id": "FR-C512",
       "behavior": "Staff queue shows AI-handled vs human-handled, flags guardrail-triggered handoffs distinctly",
       "verification": "cd frontend && npm run build",
-      "state": "not_started",
-      "evidence": ""
+      "state": "passing",
+      "evidence": "SupportTab.tsx queue list shows an 'AI' badge per ai_enabled ticket; LiveTicketThread's forStaff mode shows 'AI-handled' or a 'Hand back to AI' button. FaqAdminPanel.tsx (new) for FR-C501's CRUD, toggled from the Support tab. npm run build clean."
     }
   ]
 }

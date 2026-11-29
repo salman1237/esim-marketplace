@@ -109,6 +109,14 @@
 - `sender_type = AI` is never rendered or labeled in a way a customer could
   mistake for a staff reply, in the widget or the admin queue - this is a
   trust property of the feature, not a cosmetic choice.
+- An AI message's bubble sits on the "support side" of the thread (same
+  side as staff - `is_staff || sender_type === "AI"`), never the
+  viewer's own side: for the customer, it is never "me"; it is clearly
+  distinguished from a human staff reply by colour and an explicit "AI"
+  badge, not by which side it's on (that would make the AI's replies
+  visually indistinguishable from the customer's own messages instead -
+  confirmed as the actual layout bug `is_staff`-only positioning would
+  have caused before this was added).
 
 ## AI assistant credentials
 - `AZURE_OPENAI_API_KEY` and friends are backend env vars, read through

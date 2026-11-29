@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, Share2, UserCheck } from "lucide-react";
+import { ArrowLeft, Bot, CheckCircle2, Share2, UserCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { ReplyBox, StatusBadge, Thread, TypingDots } from "@/components/support/TicketThread";
 import { useSupportSocket } from "@/components/support/useSupportSocket";
@@ -202,6 +202,29 @@ export default function LiveTicketThread({
         </div>
         <div className="flex flex-col items-end gap-1.5 shrink-0">
           <StatusBadge status={ticket.status} staff={forStaff} />
+          {forStaff && (
+            <>
+              {/* FR-C512: AI-handled vs. human-handled, at a glance - and
+                  the one way to hand a ticket back to the AI once FR-C509/
+                  C510 silenced it (Rules.md: deliberately one-way
+                  otherwise - no idle-timeout auto-resume). */}
+              {ticket.ai_enabled ? (
+                <span className="text-[9px] font-bold uppercase tracking-wide text-violet-700 bg-violet-100 rounded px-1.5 py-0.5">
+                  AI-handled
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => act(api.resumeAiOnTicket)}
+                  disabled={acting}
+                  className="inline-flex items-center gap-1 bg-white hover:bg-gray-50 border border-violet-300 text-violet-700 text-[9px] font-bold px-1.5 py-0.5 rounded-lg disabled:opacity-50"
+                  title="Let the AI assistant reply again on this ticket"
+                >
+                  <Bot className="w-3 h-3" /> Hand back to AI
+                </button>
+              )}
+            </>
+          )}
           {forStaff && (
             <div className="flex gap-1.5">
               {!ticket.assigned_to && (

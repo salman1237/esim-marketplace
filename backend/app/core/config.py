@@ -142,6 +142,19 @@ class Settings(BaseSettings):
     BASE_CURRENCY: str = "EUR"
     DEFAULT_CURRENCY: str = "EUR"
 
+    # AI assistant on support chat (FR-C506) - Azure OpenAI, the user's
+    # own existing resource, not a new Anthropic/OpenAI account. Same
+    # "deliberately optional" pattern as SMTP above: an unconfigured key
+    # means ai_svc just skips the auto-reply (ticket waits on staff
+    # normally - Non_Functional_Requirements.md), never a failed request.
+    AZURE_OPENAI_API_KEY: str = os.getenv("AZURE_OPENAI_API_KEY", "")
+    AZURE_OPENAI_ENDPOINT: str = os.getenv("AZURE_OPENAI_ENDPOINT", "")
+    AZURE_OPENAI_CHAT_DEPLOYMENT: str = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-5-mini")
+
+    @property
+    def azure_openai_configured(self) -> bool:
+        return bool(self.AZURE_OPENAI_API_KEY and self.AZURE_OPENAI_ENDPOINT)
+
     # CORS: comma-separated list of allowed origins. Never combine a "*"
     # wildcard with allow_credentials=True (browsers reject it, and any
     # server that honored it would allow cross-site credentialed requests).

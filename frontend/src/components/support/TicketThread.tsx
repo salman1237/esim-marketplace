@@ -169,14 +169,28 @@ function SharedProductCard({ product }: { product: any }) {
 export function Thread({ messages }: { messages: any[] }) {
   return (
     <div className="space-y-4">
-      {messages.map((m) => (
-        <div key={m.id} className={`flex items-end gap-2 ${m.is_staff ? "justify-start" : "justify-end flex-row-reverse"}`}>
+      {messages.map((m) => {
+        // FR-C507: an AI message sits on the "support side" of the
+        // conversation (same side as staff, never the viewer's own side -
+        // it is never "me") but is never styled identically to a human
+        // staff reply (Rules.md's trust/disclosure rule) - a distinct
+        // bubble colour and an explicit "AI" badge, not just a different
+        // author string.
+        const isAi = m.sender_type === "AI";
+        const supportSide = m.is_staff || isAi;
+        return (
+        <div key={m.id} className={`flex items-end gap-2 ${supportSide ? "justify-start" : "justify-end flex-row-reverse"}`}>
           <Avatar name={m.author} url={m.author_avatar_url} />
           <div className={`max-w-[80%] rounded-2xl px-4 py-3 border ${
-            m.is_staff ? "bg-white border-gray-200" : "bg-brand-50 border-brand-200"
+            isAi ? "bg-violet-50 border-violet-200" : m.is_staff ? "bg-white border-gray-200" : "bg-brand-50 border-brand-200"
           }`}>
             <div className="flex items-center gap-2 mb-1">
               <span className="text-[11px] font-bold text-slate-900">{m.author}</span>
+              {isAi && (
+                <span className="text-[9px] font-bold uppercase tracking-wide text-violet-700 bg-violet-100 rounded px-1.5 py-0.5">
+                  AI
+                </span>
+              )}
               <span className="text-[10px] text-slate-400">{formatDateTime(m.created_at)}</span>
             </div>
             {m.body && m.body !== "(attachment only)" && (
@@ -191,7 +205,8 @@ export function Thread({ messages }: { messages: any[] }) {
             )}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

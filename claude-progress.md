@@ -439,7 +439,59 @@ Session log. Read first at session start, update last at session end.
   conftest.py exactly as found; flagging here so whoever finishes that
   isolation migration knows the blast radius.
 
+- 2026-11-29 — **AI assistant on support chat shipped: FR-C501-C512, all
+  `passing`.** Simplified per explicit user instruction partway through
+  design - no vector DB, no embedding model; "fetch details from the
+  database and chat with the customer" was the actual ask. Built as:
+  `faq_articles` (staff-authored, admin CRUD) + `kb_svc.py` (plain
+  keyword SQL across catalog/FAQ/the ticket's own linked order, no
+  semantic search) + `ai_svc.py` (Azure OpenAI `gpt-5-mini`, the user's
+  own existing resource, via `httpx` - no new SDK dependency) + the
+  one-way `ai_enabled` handoff (first staff reply, or the AI's own
+  guardrail refusal, permanently silences it on that ticket; only an
+  explicit staff action brings it back).
+  **Three real bugs caught and fixed before shipping:**
+  1. `kb_svc.find_products`/`find_faq` chained `.where()` calls per
+     keyword, which SQLAlchemy ANDs together - requiring *every*
+     keyword in a message to match instead of *any*. A customer's
+     actual phrasing ("my esim won't activate") would have matched
+     almost nothing. Fixed to OR across keywords.
+  2. The keyword cap was 6, taken from the *front* of the message - a
+     longer message (e.g. one that happens to quote a 6-word product
+     title) silently lost every keyword that actually mattered, caught
+     by a test asserting the FAQ piece of the context should be there
+     and finding it missing. Raised to 20.
+  3. Frontend: `Thread`'s message bubbles positioned purely on
+     `is_staff` (left) vs. not (right). An AI message has `is_staff =
+     false`, so without a fix it would have rendered on the *customer's
+     own side* - visually indistinguishable from the customer's own
+     messages, the opposite of the trust requirement this feature is
+     built around. Fixed: AI renders on the support side
+     (`is_staff || sender_type === "AI"`), with its own badge/colour so
+     it's still never mistaken for a human staff reply.
+  **Non-vacuous proof** on the two safety-critical behaviors: temporarily
+  removed the fresh-read re-check in `generate_and_post` (confirmed the
+  "already-disabled ticket" test fails, restored); temporarily disabled
+  the STAFF-flips-`ai_enabled` line in `post_message` (confirmed the
+  "first staff reply permanently disables AI" test fails, restored).
+  **Honest gaps:** the admin FAQ panel and the queue's AI-handled
+  badge/hand-back button are verified by `npm run build` only (clean
+  type-check + production build) - not manually clicked through in a
+  real browser, no browser tool was available this session.
+  **Deliberately left as the user's call, not decided here:** the
+  pgvector image swap on `esim-db-beta` (done, verified 2026-11-20) and
+  the still-open prod PR #8 for the same swap were built for the
+  earlier, now-superseded vector-search design - neither is required by
+  what actually shipped. Nothing was reverted; merging or closing #8 is
+  up to the user.
+
 ## Blocked / needs confirming during build (not blocking the harness itself)
+- PR #8 (prod pgvector image swap) is open, unmerged, and no longer
+  required by the AI assistant as actually shipped (simplified to plain
+  keyword SQL) - the user's call whether to merge anyway or close it.
+- The admin FAQ panel and AI-handled queue badge/hand-back button need a
+  real browser click-through before being fully trusted - currently
+  verified by `npm run build` only.
 - FR-C406/C407 (guest chat widget) need a real browser click-through
   before being fully trusted - currently verified by `npm run build`
   only. Not blocking because the backend contract they depend on is

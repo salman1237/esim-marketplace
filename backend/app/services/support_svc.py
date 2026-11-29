@@ -20,7 +20,7 @@ from app.core.config import settings
 from app.models.catalog import Product
 from app.models.order import Order
 from app.models.support import (
-    MessageType, SupportAttachment, SupportMessage, SupportTicket, TicketStatus, new_reference,
+    MessageType, SenderType, SupportAttachment, SupportMessage, SupportTicket, TicketStatus, new_reference,
 )
 from app.models.user import User, UserRole
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
@@ -193,14 +193,28 @@ async def create_ticket(
 async def post_message(
     db: AsyncSession, ticket: SupportTicket, author: Optional[User], *, body: str, attachments: list[dict],
     shared_order_id: Optional[str] = None, shared_product_id: Optional[str] = None,
+    sender_type: Optional[SenderType] = None,
 ) -> SupportMessage:
     """Adds a message and moves the ticket to whoever it now waits on.
 
-    `author=None` means a guest (FR-C401/C403) - a guest ticket's own
-    messages carry no `author_id` (nothing to point a FK at) and are never
-    staff. A guest can share a product (public catalog data, same rule as
-    an authed customer - Rules.md) but not an order, since order ownership
-    can only be verified against a real User."""
+    `author=None` with no explicit `sender_type` means a guest
+    (FR-C401/C403) - a guest ticket's own messages carry no `author_id`
+    (nothing to point a FK at) and are never staff. A guest can share a
+    product (public catalog data, same rule as an authed customer -
+    Rules.md) but not an order, since order ownership can only be
+    verified against a real User.
+
+    `sender_type=SenderType.AI` (FR-C507/C508, ai_svc.py's own caller) is
+    the other `author=None` case - also no `author_id`, never staff,
+    but explicitly tagged AI rather than defaulting to CUSTOMER.
+
+    FR-C509: the first STAFF message on a ticket flips `ai_enabled` to
+    false, in this same call - permanently, no auto-resume (Rules.md).
+    An AI message never does this itself; ai_svc.py's own caller sets
+    `ai_enabled = false` directly when its guardrail fires (FR-C510),
+    since that's a different trigger (the AI's own refusal, not a human
+    taking over) from this generic post-a-message path.
+    """
     if shared_order_id and shared_product_id:
         raise SupportError("A message can share an order or a package, not both.")
     if shared_order_id and author is None:
@@ -214,6 +228,9 @@ async def post_message(
     staff = is_staff(author) if author else False
     if not staff and ticket.status not in CUSTOMER_WRITABLE:
         raise SupportError("This ticket is closed. Please open a new one.")
+    resolved_sender_type = sender_type or (SenderType.STAFF if staff else SenderType.CUSTOMER)
+    if resolved_sender_type == SenderType.STAFF:
+        ticket.ai_enabled = False
 
     message_type = MessageType.TEXT
     if shared_order_id:
@@ -227,6 +244,7 @@ async def post_message(
         ticket_id=ticket.id,
         author_id=author.id if author else None,
         is_staff=staff,
+        sender_type=resolved_sender_type,
         body=body or "(attachment only)",
         message_type=message_type,
         shared_order_id=shared_order_id or None,
@@ -379,24 +397,34 @@ def serialize_attachment(attachment: SupportAttachment) -> dict:
 def serialize_message(
     message: SupportMessage, author_name: Optional[str] = None, author_avatar_url: Optional[str] = None,
 ) -> dict:
+    is_ai = message.sender_type == SenderType.AI
     return {
         "id": message.id,
         "body": message.body,
         "is_staff": message.is_staff,
+        # FR-C507: additive alongside is_staff - lets the client render a
+        # distinct "AI Assistant" badge, never visually identical to a
+        # staff reply (Rules.md's trust/disclosure rule - this is a trust
+        # property of the feature, not a cosmetic choice).
+        "sender_type": message.sender_type.value,
         # Lets a client personalize "author" into "You" itself by comparing
         # this to its own user id - needed for a WebSocket broadcast, where
         # one payload reaches every viewer and the server can't know which
         # one is "me" (see broadcast_message, FR-C105).
         "author_id": message.author_id,
         # Customers see "Support" rather than a staff member's username: who
-        # answered is our business, not theirs.
-        "author": "Support" if message.is_staff else (author_name or "You"),
+        # answered is our business, not theirs. An AI message is labeled
+        # "AI Assistant" regardless of what author_name the caller computed
+        # (that name is for the ticket's one human customer, which an AI
+        # message never is) - checked before the is_staff branch since the
+        # two are mutually exclusive by construction (post_message).
+        "author": "AI Assistant" if is_ai else ("Support" if message.is_staff else (author_name or "You")),
         # Same anonymization as "author" above, applied to the photo too -
         # hiding a staff member's username but showing their personal photo
         # would leak the identity "Support" is there to hide. Straight from
         # User.avatar_url, never a generated-avatar service call for someone
         # with no photo - the client shows initials instead (Rules.md).
-        "author_avatar_url": None if message.is_staff else author_avatar_url,
+        "author_avatar_url": None if (message.is_staff or is_ai) else author_avatar_url,
         # message_type is explicit, never inferred from "is a shared_*_id
         # set" (Rules.md) - a client switches on this, not on field presence.
         "message_type": message.message_type.value,
@@ -432,6 +460,10 @@ def serialize_ticket(
         # True for a ticket opened before the visitor had an account
         # (FR-C401) - lets the admin queue show it distinctly (FR-C512).
         "is_guest": ticket.guest_token is not None,
+        # FR-C512: whether the AI is still allowed to auto-reply here -
+        # lets the admin queue show "AI-handled" vs. "human-handled"
+        # distinctly, and is what the "hand back to AI" action toggles.
+        "ai_enabled": ticket.ai_enabled,
     }
     if for_staff:
         if user:

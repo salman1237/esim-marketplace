@@ -33,6 +33,7 @@ from app.models.discount import DiscountCode, DiscountRedemption, DiscountScope,
 from app.models.referral import ReferralEvent, ReferralReward, ReferralRewardStatus
 from app.models.agent import AgentProfile, AgentStatus
 from app.models.agent_bonus import AgentBonusRequest, AgentBonusStatus
+from app.models.faq import FaqArticle
 from datetime import date as Date, datetime, timedelta, timezone
 from app.core.seed_translations import EN_TRANSLATIONS, flatten
 from app.schemas.settings import (
@@ -3732,3 +3733,65 @@ async def update_notification_settings(
     )
     await db.commit()
     return {"status": "success", "system_notice_email": change["after"]}
+
+
+# --- FAQ articles (FR-C501) - plain staff-authored content the AI
+# assistant's keyword lookup searches (kb_svc.find_faq). No audit log
+# here unlike discount codes/system email above - this is editorial
+# content, not a money- or security-sensitive setting. ---
+
+def _serialize_faq(article: FaqArticle) -> dict:
+    return {
+        "id": article.id,
+        "title": article.title,
+        "body": article.body,
+        "tags": article.tags or "",
+        "is_active": article.is_active,
+        "updated_at": article.updated_at,
+    }
+
+
+class FaqArticleRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=200)
+    body: str = Field(..., min_length=1)
+    tags: str = ""
+    is_active: bool = True
+
+
+@router.get("/faq", dependencies=[Depends(require_admin)])
+async def list_faq_articles(db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(FaqArticle).order_by(FaqArticle.updated_at.desc()))).scalars().all()
+    return [_serialize_faq(a) for a in rows]
+
+
+@router.post("/faq", dependencies=[Depends(require_admin)])
+async def create_faq_article(req: FaqArticleRequest, db: AsyncSession = Depends(get_db)):
+    article = FaqArticle(title=req.title.strip(), body=req.body.strip(), tags=req.tags.strip(), is_active=req.is_active)
+    db.add(article)
+    await db.commit()
+    await db.refresh(article)
+    return _serialize_faq(article)
+
+
+@router.put("/faq/{article_id}", dependencies=[Depends(require_admin)])
+async def update_faq_article(article_id: str, req: FaqArticleRequest, db: AsyncSession = Depends(get_db)):
+    article = (await db.execute(select(FaqArticle).where(FaqArticle.id == article_id))).scalar_one_or_none()
+    if not article:
+        raise HTTPException(status_code=404, detail="FAQ article not found")
+    article.title = req.title.strip()
+    article.body = req.body.strip()
+    article.tags = req.tags.strip()
+    article.is_active = req.is_active
+    await db.commit()
+    await db.refresh(article)
+    return _serialize_faq(article)
+
+
+@router.delete("/faq/{article_id}", dependencies=[Depends(require_admin)])
+async def delete_faq_article(article_id: str, db: AsyncSession = Depends(get_db)):
+    article = (await db.execute(select(FaqArticle).where(FaqArticle.id == article_id))).scalar_one_or_none()
+    if not article:
+        raise HTTPException(status_code=404, detail="FAQ article not found")
+    await db.delete(article)
+    await db.commit()
+    return {"status": "success"}

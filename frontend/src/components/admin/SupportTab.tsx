@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { LifeBuoy, Search } from "lucide-react";
+import { BookOpen, LifeBuoy, Search } from "lucide-react";
 import { api } from "@/lib/api";
 import { StatusBadge } from "@/components/support/TicketThread";
 import LiveTicketThread from "@/components/support/LiveTicketThread";
 import { useSupportQueueSocket } from "@/components/support/useSupportQueueSocket";
+import FaqAdminPanel from "@/components/admin/FaqAdminPanel";
 import { formatDateTime } from "@/lib/datetime";
 
 function getToken() {
@@ -31,6 +32,7 @@ export default function SupportTab({ onCountChange }: { onCountChange?: (n: numb
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showFaq, setShowFaq] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -76,9 +78,17 @@ export default function SupportTab({ onCountChange }: { onCountChange?: (n: numb
   return (
     <div className="space-y-4">
       <div className="glass-panel rounded-2xl p-6 border border-gray-200">
-        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-1">
-          <LifeBuoy className="w-4 h-4 text-admin-600" /> Support tickets
-        </h3>
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-1">
+            <LifeBuoy className="w-4 h-4 text-admin-600" /> Support tickets
+          </h3>
+          <button
+            type="button" onClick={() => setShowFaq((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-admin-600 hover:underline shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5" /> {showFaq ? "Hide" : "Manage"} FAQ articles
+          </button>
+        </div>
         <p className="text-xs text-slate-500 mb-4">
           Oldest waiting first — the one at the top has been waiting longest. Replying emails the customer.
         </p>
@@ -148,7 +158,18 @@ export default function SupportTab({ onCountChange }: { onCountChange?: (n: numb
                       <div className="text-[10px] text-slate-400">{t.customer?.email}</div>
                     </td>
                     <td className="py-2.5 pe-3 text-slate-500">{t.category}</td>
-                    <td className="py-2.5 pe-3"><StatusBadge status={t.status} staff /></td>
+                    <td className="py-2.5 pe-3">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StatusBadge status={t.status} staff />
+                        {/* FR-C512: AI-handled vs. human-handled, visible
+                            in the queue list itself, not just once opened. */}
+                        {t.ai_enabled && (
+                          <span className="text-[9px] font-bold uppercase tracking-wide text-violet-700 bg-violet-100 rounded px-1.5 py-0.5">
+                            AI
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-2.5 text-end text-slate-500 whitespace-nowrap">
                       {formatDateTime(t.last_message_at)}
                     </td>
@@ -159,6 +180,7 @@ export default function SupportTab({ onCountChange }: { onCountChange?: (n: numb
           </div>
         )}
       </div>
+      {showFaq && getToken() && <FaqAdminPanel token={getToken() as string} />}
     </div>
   );
 }
