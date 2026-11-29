@@ -1,6 +1,32 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-11-29 — AI assistant simplified to plain keyword SQL, no vector DB, no embedding model
+**What I did:** replaced the pgvector/`kb_chunks`/embedding-based
+retrieval design (FR-C501-C505, originally designed 2026-11-20) with
+plain keyword-filtered SQL against existing tables plus one new small
+`faq_articles` table - no vector column, no embedding deployment, no
+semantic search. **Why:** explicit user instruction - "i dont neeed
+full rag system or any other model, its enough to fetch details from
+database & chat with the customer." This also resolves the embedding-
+deployment blocker from the same day (no deployment existed yet under
+any standard name on the Azure resource) by removing the need for one
+entirely. **What this means for the pgvector work already done:**
+`esim-db-beta` was already swapped to `pgvector/pgvector:pg16` and
+verified (REINDEX, extension, real smoke test) before this
+simplification - that work is harmless to leave in place (it's a
+capability superset, not a regression) but is no longer required by
+this feature. PR #8 (same swap for prod `esim-db`) is still open,
+unmerged - **left as the user's call**: merge it anyway (costs nothing,
+keeps prod/beta symmetric, leaves the door open for a real semantic-
+search need later) or close it as no-longer-needed. Not deciding this
+unilaterally since it's a production database change the user
+explicitly asked to review before merging. **Revisit if:** a real
+quality problem with plain keyword matching shows up in practice (e.g.
+customers phrasing things nothing in the FAQ table's wording matches) -
+that would be the actual, confirmed reason to reach for semantic search,
+not a default to build toward now.
+
 ## 2026-11-20 — Swap esim-db-beta/esim-db from postgres:16-alpine to pgvector/pgvector:pg16, REINDEX after
 **What I did:** checked live (SSH, `pg_available_extensions`) - neither
 beta's nor prod's deployed Postgres has pgvector at all, confirming the

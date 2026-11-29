@@ -99,35 +99,44 @@ anonymous device token instead of a JWT.
   calls FR-C405's endpoint when a `guest_token` is present, then discards
   it from storage.
 
-## I. AI assistant (RAG) on support chat
+## I. AI assistant on support chat
 An AI drafts the first replies on a ticket - recommending packages,
-resolving known issues from a knowledge base - and goes permanently silent
+resolving known issues from a small FAQ table - and goes permanently silent
 on that ticket the moment a staff member actually replies, or the moment it
 hits something it shouldn't attempt itself.
 
-- **FR-C501 pgvector + knowledge base table.** `CREATE EXTENSION vector` on
-  the existing Postgres (flagged in `DECISIONS.md` - needs applying on
-  beta/prod, not just local). New table `kb_chunks` (id, `source_type`
-  enum: `CATALOG_PRODUCT`/`FAQ_ARTICLE`/`RESOLVED_TICKET`, `source_id`,
-  `content`, `embedding vector(N)` - `N` = the Azure embedding
-  deployment's actual output dimension, confirmed before migrating, not
-  guessed - `country_slug` nullable, `updated_at`).
-- **FR-C502 Catalog embedding sync.** On product create/update/delete, a
-  service re-embeds that product's `kb_chunks` row (title+description+
-  country+price band). Backfill script for existing catalog.
-- **FR-C503 FAQ/known-issue authoring + embedding.** New `faq_articles`
-  table (title, body, tags) + admin CRUD; on save, re-embeds into
-  `kb_chunks`.
-- **FR-C504 Opt-in resolved-ticket mining.** A `CLOSED` ticket gets an
-  explicit staff action "Add to knowledge base" (per-ticket, never
-  automatic - see Rules.md and `DECISIONS.md`); on confirm, a redaction
-  pass strips the customer's name/email/order id before embedding the
-  Q&A pair as a `RESOLVED_TICKET` chunk.
-- **FR-C505 Retrieval service.** `kb_svc.retrieve(query, k, filters)`:
-  embeds the query, cosine-similarity top-K over `kb_chunks` (pgvector
-  `<=>` operator), optional `source_type`/`country_slug` filter.
+**Simplified per explicit instruction (2026-11-29): no vector DB, no
+embedding model.** Earlier drafts of this section specified a pgvector
+knowledge base with embedding-based retrieval; the user explicitly said
+that's more than needed - "its enough to fetch details from database &
+chat with the customer." Retrieval is now plain keyword-filtered SQL
+(`ILIKE`/category/country matches against existing tables), not semantic
+search. This needs no new infrastructure at all - see `DECISIONS.md`.
+
+- **FR-C501 FAQ/known-issue table.** New `faq_articles` table (title,
+  body, tags, `is_active`) + admin CRUD (list/create/update/deactivate),
+  reusing the existing admin shell/auth - no embedding step.
+- **FR-C502 Catalog lookup helper.** `kb_svc.find_products(query, *,
+  country_slug=None, limit=5)`: a plain keyword query against the
+  existing `Product`/`Country` tables (title/description `ILIKE`,
+  optional country filter) - the same visibility rule
+  `GET /catalog/products` already uses (active, enabled supplier), not a
+  new catalog read path.
+- **FR-C503 FAQ lookup helper.** `kb_svc.find_faq(query, *, limit=3)`: a
+  plain keyword query against `faq_articles` (title/body/tags `ILIKE`).
+- **FR-C504 Ticket's own order context.** When the ticket has an
+  `order_id` (FR already exists), `kb_svc.ticket_order_context(ticket)`
+  returns that order's own status/product/eSIM summary (the same fields
+  `GET /orders/{id}` already exposes) so the AI can answer "what's my
+  order status" from data it actually has, instead of a resolved-ticket
+  knowledge base - there is no cross-ticket knowledge mining in this
+  simplified design.
+- **FR-C505 Context builder.** `kb_svc.build_context(ticket, message)`
+  calls FR-C502/C503/C504 and assembles one compact text block for the
+  prompt - no ranking/relevance tier beyond the plain SQL filters above
+  (YAGNI: add one only if a real quality problem shows up).
 - **FR-C506 AI reply service.** `ai_svc.reply(ticket, message)`: builds a
-  system prompt (role, guardrails - see Rules.md) + retrieved context +
+  system prompt (role, guardrails - see Rules.md) + FR-C505's context +
   recent thread, calls Azure OpenAI `gpt-5-mini` (Chat Completions,
   `reasoning_effort: "low"`, `max_completion_tokens` sized with headroom
   for the reasoning-token budget - see Architecture.md), returns plain

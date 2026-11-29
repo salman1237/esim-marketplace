@@ -124,8 +124,8 @@ triggered *after* that commit, not a branch inside it:
 customer message committed -> broadcast (existing)
         |
         v  (background task, only if ai_enabled)
-  kb_svc.retrieve() -> ai_svc.reply() -> support_svc.post_message()
-  (sender_type=AI)  -> commit -> broadcast (same FR-C105 path)
+  kb_svc.build_context() -> ai_svc.reply() -> support_svc.post_message()
+  (sender_type=AI)       -> commit -> broadcast (same FR-C105 path)
 ```
 
 This keeps the write path's existing guarantees (validation, attachments,
@@ -133,27 +133,35 @@ ownership) completely untouched, and means the AI's reply looks like any
 other message to every piece of code downstream of `post_message` -
 WS push, email fallback (if ever extended to AI messages), serialization.
 
-### Knowledge base: one table, three sources, pgvector on the existing DB
-`kb_chunks` lives in the same Postgres instance already deployed (not a
-new vector-DB service - this is the explicitly chosen option per
-`DECISIONS.md`, keeping with the "no new infra without flagging it"
-constraint). Three `source_type`s feed it, each re-embedded independently
-on its own change event:
-- `CATALOG_PRODUCT` - kept fresh by a hook on product save, so a
-  price/description change can't make the AI recommend stale info.
-- `FAQ_ARTICLE` - staff-authored, re-embedded on save from a small admin
-  CRUD screen (reuses the existing admin shell/auth, not a new app).
-- `RESOLVED_TICKET` - **opt-in per ticket**, staff-triggered, redacted
-  before embedding (see Rules.md). Deliberately not an automatic nightly
-  mine of every closed ticket - a wrong resolution or another customer's
-  PII silently entering the KB is a worse failure than a smaller KB.
+### Retrieval: plain keyword SQL, no vector DB, no embedding model
+**Simplified per explicit instruction (2026-11-29):** earlier drafts of
+this doc specified a pgvector knowledge base (`kb_chunks`) with
+embedding-based semantic retrieval. The user said that's more than this
+feature needs - "its enough to fetch details from database & chat with
+the customer" - so `kb_svc.py` instead runs plain keyword-filtered SQL
+directly against existing/small new tables, no embedding step, no
+vector column, no second model:
+- `find_products()` - `ILIKE` on product title/description, optional
+  country filter, same visibility rule `GET /catalog/products` already
+  enforces (active, enabled supplier) - not a new catalog read path.
+- `find_faq()` - `ILIKE` on the new `faq_articles` table's
+  title/body/tags.
+- `ticket_order_context()` - if the ticket names an order, its own
+  status/product/eSIM summary (same fields `GET /orders/{id}` already
+  exposes) - the AI answers "what's my order status" from data it
+  actually has, not a mined history of other tickets.
+- `build_context()` assembles these into one compact text block for the
+  prompt. No ranking/relevance scoring beyond the plain SQL filters above
+  - add one only if a real quality problem shows up (YAGNI, matching this
+  project's existing pattern of not building for a problem that isn't
+  confirmed yet).
 
-Retrieval (`kb_svc.retrieve`) is a single cosine-similarity query
-(pgvector `<=>`) over `kb_chunks`, optionally filtered by `source_type`
-and `country_slug` - no separate search service, no reranking tier; add
-one only if retrieval quality is measured to need it (YAGNI, matching this
-project's existing pattern of not building for a problem that isn't
-confirmed yet).
+**No new infrastructure at all** - this needs nothing beyond the
+Postgres already deployed and a new small `faq_articles` table via a
+normal migration. The `pgvector/pgvector:pg16` image swap on `esim-db-
+beta` (done and verified) and the prod PR (#8, not yet merged) were
+built for the earlier, now-superseded vector design - see `DECISIONS.md`
+for whether they're still worth keeping.
 
 ### Model choice: Azure OpenAI (`gpt-5-mini`), the user's existing resource
 `ai_svc.py` calls `gpt-5-mini` on the Azure OpenAI resource
@@ -171,9 +179,8 @@ provisioned, not a new third-party dependency picked for the task
   answering), the equivalent role `effort`/thinking-budget tuning plays
   for an Anthropic model.
 
-Embeddings (FR-C502/503/504) use a text-embedding deployment on the
-**same** Azure resource - one provider, one API key, one place token
-spend is tracked, rather than mixing providers for chat vs. retrieval.
+No embedding model/deployment is needed at all now - retrieval is plain
+SQL (see above), so there's nothing to embed with.
 
 If quality or latency doesn't hold up under real traffic, the escalation
 path is a bigger deployment on the same resource (e.g. `gpt-5`), not a
@@ -182,10 +189,11 @@ shaped either way.
 
 ### Credentials
 `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`,
-`AZURE_OPENAI_CHAT_DEPLOYMENT`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` are
-backend env vars, read exactly like every other secret in this project
-(`settings.py`, never hardcoded, never logged) - set separately on
-`esim-backend` and `esim-backend-beta`'s Dokploy env config. See Rules.md.
+`AZURE_OPENAI_CHAT_DEPLOYMENT` are backend env vars, read exactly like
+every other secret in this project (`settings.py`, never hardcoded,
+never logged) - set separately on `esim-backend` and `esim-backend-
+beta`'s Dokploy env config. See Rules.md. (No
+`AZURE_OPENAI_EMBEDDING_DEPLOYMENT` - not needed now.)
 
 ### Guardrails live in the service, not just the prompt
 FR-C510's refusal categories (refund/cancel/dispute/order-status) are

@@ -89,19 +89,23 @@
   retry phrasing the same action more cautiously.
 - The AI **may** recommend packages (public catalog data, same visibility
   rule as sharing a product in chat already has) and answer from
-  `kb_chunks` content. It must not answer a question the retrieved context
-  doesn't actually support by guessing - "I'm not sure, let me get a team
-  member" is the correct fallback over a fabricated answer.
+  `faq_articles` content or the ticket's own linked order (FR-C502/503/504
+  - plain keyword SQL, no embedding model - see Architecture.md). It must
+  not answer a question the retrieved context doesn't actually support by
+  guessing - "I'm not sure, let me get a team member" is the correct
+  fallback over a fabricated answer.
 - `ai_enabled` only goes `true -> false` automatically. It never goes
   `false -> true` automatically (FR-C509/FR-C510 are deliberately one-way);
   only the explicit staff action in FR-C511 turns it back on. This is the
   one behavior in this feature that's easy to get backwards under
   "helpful" refactoring later - don't add an idle-timeout auto-resume.
-- Resolved-ticket mining (FR-C504) is **opt-in per ticket, staff-triggered,
-  always redacted before embedding** - never a scheduled job that mines
-  every `CLOSED` ticket automatically. A wrong resolution or another
-  customer's PII entering the KB silently is worse than a smaller KB; see
-  `DECISIONS.md`.
+- There is deliberately **no cross-ticket knowledge mining** in this
+  simplified design (no `kb_chunks`, no resolved-ticket embedding) - the
+  AI only ever sees the current ticket's own thread plus its own linked
+  order and the FAQ table. Don't quietly reintroduce one without a new FR
+  and a `DECISIONS.md` entry (the earlier, since-superseded design's own
+  reasoning for why that would need staff opt-in/redaction still applies
+  if it's ever revisited).
 - `sender_type = AI` is never rendered or labeled in a way a customer could
   mistake for a staff reply, in the widget or the admin queue - this is a
   trust property of the feature, not a cosmetic choice.

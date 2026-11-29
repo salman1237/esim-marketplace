@@ -5,7 +5,8 @@
     "States: not_started -> active -> passing | blocked.",
     "Only a passing verification command (proven to fail when reverted) moves an item to passing.",
     "Order = build order. Backend transport (C101-C107) must land before any frontend item that depends on it.",
-    "FR-C4xx (guest chat) and FR-C5xx (AI/RAG assistant) added 2026-11-20 - see docs/Functional_Requirements.md secs H/I, docs/Architecture.md, DECISIONS.md. Build order: C401-C405 (guest backend) -> C406-C407 (guest frontend) -> C501-C505 (KB + retrieval) -> C506-C511 (AI reply + handoff) -> C512 (admin visibility)."
+    "FR-C4xx (guest chat) and FR-C5xx (AI/RAG assistant) added 2026-11-20 - see docs/Functional_Requirements.md secs H/I, docs/Architecture.md, DECISIONS.md. Build order: C401-C405 (guest backend) -> C406-C407 (guest frontend) -> C501-C505 (KB + retrieval) -> C506-C511 (AI reply + handoff) -> C512 (admin visibility).",
+    "2026-11-29: FR-C501-C505 simplified - no pgvector/kb_chunks/embedding model, plain keyword SQL against existing tables + a new faq_articles table instead. See DECISIONS.md. esim-db-beta's pgvector/pgvector:pg16 image swap (done) and the prod PR #8 (open, unmerged) are no longer required by this feature but are harmless/left as the user's call."
   ],
   "features": [
     {
@@ -164,36 +165,36 @@
     },
     {
       "id": "FR-C501",
-      "behavior": "pgvector extension + kb_chunks table",
-      "verification": "cd backend && python -m pytest tests/test_kb.py",
+      "behavior": "faq_articles table (title/body/tags/is_active) + admin CRUD - no embedding",
+      "verification": "cd backend && python -m pytest tests/test_faq_articles.py",
       "state": "not_started",
       "evidence": ""
     },
     {
       "id": "FR-C502",
-      "behavior": "Catalog product save re-embeds its kb_chunks row; backfill script for existing catalog",
-      "verification": "cd backend && python -m pytest tests/test_kb.py",
+      "behavior": "kb_svc.find_products() - keyword ILIKE search, same visibility rule as GET /catalog/products",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "not_started",
       "evidence": ""
     },
     {
       "id": "FR-C503",
-      "behavior": "faq_articles table + admin CRUD, re-embeds kb_chunks on save",
-      "verification": "cd backend && python -m pytest tests/test_kb.py",
+      "behavior": "kb_svc.find_faq() - keyword ILIKE search over faq_articles",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "not_started",
       "evidence": ""
     },
     {
       "id": "FR-C504",
-      "behavior": "Staff 'add to knowledge base' action on a CLOSED ticket - redacted, opt-in, never automatic",
-      "verification": "cd backend && python -m pytest tests/test_kb.py",
+      "behavior": "kb_svc.ticket_order_context() - the ticket's own linked order status/product/eSIM summary",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "not_started",
       "evidence": ""
     },
     {
       "id": "FR-C505",
-      "behavior": "kb_svc.retrieve() - cosine-similarity top-K over kb_chunks, optional source_type/country_slug filter",
-      "verification": "cd backend && python -m pytest tests/test_kb.py",
+      "behavior": "kb_svc.build_context() - assembles find_products/find_faq/ticket_order_context into one prompt block",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
       "state": "not_started",
       "evidence": ""
     },
