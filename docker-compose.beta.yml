@@ -86,6 +86,20 @@ services:
       # set in Dokploy's Environment Variables UI for this app.
       ESIMACCESS_ACCESS_CODE: ${ESIMACCESS_ACCESS_CODE:-dev-only-not-a-real-access-code}
       ESIMACCESS_SECRET_KEY: ${ESIMACCESS_SECRET_KEY:-dev-only-not-a-real-secret-key}
+      # AI assistant on support chat (FR-C506) - same soft-default
+      # reasoning as ESIMACCESS_* above: these were just added to
+      # Dokploy's env store, this is their first-ever deploy, and
+      # settings.azure_openai_configured already degrades gracefully
+      # (no AI reply, never a failed request) if they're blank -
+      # app/core/config.py's own :?required guard never applies to
+      # these. Confirmed live: adding the vars to Dokploy's env store
+      # ALONE did not reach the container - docker-compose has no
+      # env_file directive for this service, so a var not listed here
+      # explicitly is simply never interpolated in, no matter what's in
+      # Dokploy's own store.
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_CHAT_DEPLOYMENT: ${AZURE_OPENAI_CHAT_DEPLOYMENT:-gpt-5-mini}
       SHURJOPAY_BASE_URL: ${SHURJOPAY_BASE_URL:-https://sandbox.shurjopayment.com}
       SHURJOPAY_USERNAME: ${SHURJOPAY_USERNAME:?SHURJOPAY_USERNAME env var is required}
       SHURJOPAY_PASSWORD: ${SHURJOPAY_PASSWORD:?SHURJOPAY_PASSWORD env var is required}
