@@ -25,7 +25,7 @@ from app.models.support import (
     SupportAttachment, SupportMessage, SupportTicket, TicketCategory, TicketStatus,
 )
 from app.models.user import User
-from app.services import ai_svc, notify_svc, support_svc
+from app.services import ai_svc, kb_svc, notify_svc, support_svc
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/support", tags=["Support"])
@@ -110,6 +110,17 @@ def _notify_new_message(ticket: SupportTicket, *, from_staff: bool, customer_ema
 
 
 # --- Customer ---------------------------------------------------------------
+
+@router.get("/faq")
+async def public_faq(
+    q: Optional[str] = Query(None, max_length=200),
+    tag: Optional[str] = Query(None, max_length=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """FR-M04: public, no auth - the same staff-written articles the AI
+    assistant answers from. Admin CRUD stays at /admin/faq."""
+    return await kb_svc.list_public_faq(db, q=q, tag=tag)
+
 
 @router.get("/categories")
 async def list_categories():

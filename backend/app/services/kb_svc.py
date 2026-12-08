@@ -274,6 +274,31 @@ async def get_order(db: AsyncSession, user_id: Optional[str], order_ref: str) ->
     return {"order": await _order_summary(db, *row)}
 
 
+def faq_tags(article: FaqArticle) -> list[str]:
+    """`tags` is stored as free text, comma-separated (models/faq.py)."""
+    return [t.strip() for t in (article.tags or "").split(",") if t.strip()]
+
+
+async def list_public_faq(db: AsyncSession, *, q: Optional[str] = None, tag: Optional[str] = None) -> list[dict]:
+    """FR-M04: the public FAQ read. Active articles only, ordered by title -
+    FaqArticle has no admin-set order to follow (DECISIONS.md 2026-12-08).
+    `q` matches title, body or tags (case-insensitive); `tag` is an exact
+    tag match, done after splitting so "data" doesn't match "data-roaming"."""
+    stmt = select(FaqArticle).where(FaqArticle.is_active == True)  # noqa: E712
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(FaqArticle.title.ilike(like), FaqArticle.body.ilike(like), FaqArticle.tags.ilike(like)))
+    rows = (await db.execute(stmt.order_by(FaqArticle.title.asc()))).scalars().all()
+    wanted = (tag or "").strip().lower()
+    out = []
+    for a in rows:
+        tags = faq_tags(a)
+        if wanted and wanted not in (t.lower() for t in tags):
+            continue
+        out.append({"id": a.id, "title": a.title, "body": a.body, "tags": tags})
+    return out
+
+
 async def find_faq(db: AsyncSession, query: str, *, limit: int = 3) -> list[FaqArticle]:
     """Keyword match against the staff-authored FAQ table - any keyword
     hitting title/body/tags counts (OR), since natural phrasing rarely

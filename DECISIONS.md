@@ -1,6 +1,28 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — FR-M04 public FAQ: ordered by title; exact tag match; verified in a clean copy
+- **Order:** by title. `FaqArticle` has no admin-set order field (only
+  title/body/tags/is_active/timestamps), and adding one wasn't asked for.
+  **Revisit if** staff want to pin articles: add a `sort_order` column then.
+- **`?tag=`** matches a whole tag (tags are stored comma-separated and
+  split server-side), so `tag=data` doesn't return `data-roaming`. `?q=`
+  is a substring match on title, body or the raw tags text.
+- **Lives in the support router as `GET /support/faq`**, logic in
+  `kb_svc.list_public_faq` next to the AI's own FAQ lookup. `/admin/faq`
+  is unchanged.
+- **How "full suite passes" is checked for FR-M01..M04 (user's choice,
+  2026-12-08):** the working tree has the user's uncommitted
+  `conftest.py`/`security.py`, which cause 94 unrelated failures
+  (claude-progress.md). Per feature: its own tests plus the support/chat
+  suites in the working tree (the one known `conftest.py`-caused failure,
+  `test_a_ticket_can_name_the_order_it_is_about`, excepted). Once, after
+  all four: the full suite in a throwaway copy of `backend/` with the
+  committed versions of those two files. A per-feature full clean-copy run
+  was tried first but takes ~2 hours there (no per-test rollback, real
+  background waits), so the user switched to this. The user's files are
+  never touched.
+
 ## 2026-12-08: Mobile feedback round 1 needs four backend APIs (FR-M01..M04)
 - **Country image (M01):** a plain nullable URL on `Country`, set by admins.
   It isn't derived or scraped: no source of destination photos exists
