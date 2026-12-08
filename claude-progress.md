@@ -1,15 +1,21 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
-## Current state (2026-12-08): mobile feedback APIs queued (FR-M01..M04)
+## Current state (2026-12-08): mobile feedback APIs FR-M01..M04 all live on beta
 - **Why:** the mobile app (`Triptel-flutter`) got its first round of user
   feedback (its FR-F01–F17). Four pieces need backend APIs, and the app
   has them marked `blocked`.
-- **Active feature:** none. **Next step:** start FR-M04 (public FAQ, the
-  smallest), then M03 (KYC document type), M01 (country image), and M02
-  (Day Pass any-days; touches checkout and money, so ask before any real
-  beta order). Specs: docs/Functional_Requirements.md §K. Verification
-  commands are in feature_list.json.
+- **Active feature:** none; all four are `passing`. **Next step:** (1) with
+  the owner's approval, place ONE real smallest Day Pass order on beta with
+  `days` set, to see the custom period reach eSIM Access live (see FR-M02
+  below); (2) the Flutter session builds FR-R23, FR-F15b, FR-F03 and FR-F06b.
+- **Endpoints shipped (beta evidence in feature_list.json):**
+  | FR | Endpoint | Beta check |
+  |---|---|---|
+  | M04 `ddb8692` | `GET /support/faq?q=&tag=` | `200 []` (no articles on beta yet) |
+  | M03 `c34608b` | `document_type` on `POST /kyc/submit`, `GET /kyc/me`, admin queue | 422 for unknown / NID default / PASSPORT round-trip |
+  | M01 `7aafe3a` | `image_url` on `CountryResponse`; `PUT /admin/countries/{id}/image` | `image_url: null`; admin PUT 401 without auth |
+  | M02 `0131647` | `GET /catalog/products/{id}/day-pass-quote?days=N`; `days` on both checkouts | Japan 30d `14.65 GB / €36.90`; 0/366 -> 400; 152/152 rows quote = synced price |
 - **After each one ships to beta:** document it in
   `Triptel-flutter/docs/API.md` (Cross-repo rule), then tell the mobile
   harness which FR to unblock:
@@ -67,10 +73,30 @@ Session log. Read first at session start, update last at session end.
   Flutter: API.md §3, FR-F03 unblocked (`02d5301`, `bd73874`). Gotcha: the
   Flutter API.md has CRLF line endings - a failed Edit there doesn't stop a
   chained commit, so check the diff before committing.
-- **Next step:** FR-M02 (Day Pass any number of days). Needs the sync to
-  store each Day Pass's real daily rate and daily volume: a synced row only
-  has its 7- or 15-day totals, and the daily volume can't be recovered
-  exactly from a rounded total. Ask the user before any real beta order.
+- **FR-M02 passing (2026-12-08), `0131647`.** Day Pass for any 1-365 days.
+  `GET /catalog/products/{id}/day-pass-quote?days=N` (public) and an
+  optional `days` on wallet + ShurjoPay checkout, all priced by the same
+  function the sync uses (`catalog_parsing.day_pass_variant`). The sync now
+  stores each package's daily price/volume (migration `a3e9d5c71f28`, also
+  `orders.day_pass_days/day_pass_total_gb`); provisioning sends
+  `periodNum=days` and the quoted cost. Beta: the quote table and 400s in
+  feature_list; every one of 152 Day Pass rows (JP/BD/TH/US/GB/AE) quotes
+  exactly its synced price; a €0 throwaway checkout with `days:30` got
+  through pricing to "Insufficient wallet balance" (no order). Supplier
+  bands make 29 days dearer than 30 (€36.98 vs €36.90 for Japan): real,
+  documented for the app. Flutter: API.md §3/§6 + new FR-F06b
+  (`a791f9f`, committed on Triptel-flutter main; the push was blocked by
+  the permission classifier, so it is still local).
+  **PENDING, needs the owner's OK:** one real Day Pass order on beta with
+  `days` set (e.g. the 1-day Japan Day Pass, €1.44 retail) to see
+  `periodNum` accepted by eSIM Access live. Not placed.
+  Known limitation (DECISIONS): admin sales reports/reseller lists still
+  show the product row's own days/GB for such orders.
+- **Full suite in a clean copy (once, after all four):** started
+  2026-12-08 after FR-M02; result below when it finishes.
+- **Tell the user:** synced Day Pass titles can read "3E+1GB" (old title
+  expression, left unchanged); beta has a PENDING KYC submission and two
+  throwaway accounts from these checks; PR #8 is still open.
 
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta
