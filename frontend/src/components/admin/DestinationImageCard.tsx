@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ImageIcon } from "lucide-react";
+import { ImageIcon, Upload } from "lucide-react";
 import { api } from "@/lib/api";
 
 type Country = { id: number; iso2: string; name_en: string; image_url: string | null };
@@ -14,10 +14,15 @@ function getToken() {
   }
 }
 
+function formatBytes(n: number) {
+  return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
 /**
  * FR-M01: set or clear a destination's photo (Country.image_url), shown as
- * the header on the app's destination screen. A plain https URL - no
- * upload here; with no photo the app keeps its plain header.
+ * the header on the app's destination screen. Upload a photo (the server
+ * compresses it) or paste an https URL; with no photo the app keeps its
+ * plain header.
  */
 export default function DestinationImageCard() {
   const [search, setSearch] = useState("");
@@ -47,6 +52,32 @@ export default function DestinationImageCard() {
     setNotice(null);
   };
 
+  const applySaved = (imageUrl: string | null) => {
+    if (!selected) return;
+    setSelected({ ...selected, image_url: imageUrl });
+    setUrl(imageUrl || "");
+    setResults((prev) => prev.map((c) => (c.id === selected.id ? { ...c, image_url: imageUrl } : c)));
+  };
+
+  const upload = async (file: File | undefined) => {
+    const token = getToken();
+    if (!token || !selected || !file) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await api.uploadCountryImage(token, selected.id, file);
+      applySaved(res.image_url);
+      setNotice({
+        kind: "ok",
+        text: `Photo uploaded: ${formatBytes(res.original_bytes)} → ${formatBytes(res.stored_bytes)}, ${res.width}×${res.height}.`,
+      });
+    } catch (err: any) {
+      setNotice({ kind: "error", text: err.message || "Couldn't upload the photo" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async (value: string | null) => {
     const token = getToken();
     if (!token || !selected) return;
@@ -54,9 +85,7 @@ export default function DestinationImageCard() {
     setNotice(null);
     try {
       const res = await api.updateCountryImage(token, selected.id, value);
-      setSelected({ ...selected, image_url: res.image_url });
-      setUrl(res.image_url || "");
-      setResults((prev) => prev.map((c) => (c.id === selected.id ? { ...c, image_url: res.image_url } : c)));
+      applySaved(res.image_url);
       setNotice({ kind: "ok", text: res.image_url ? "Photo saved." : "Photo removed." });
     } catch (err: any) {
       setNotice({ kind: "error", text: err.message || "Couldn't save the photo" });
@@ -71,8 +100,9 @@ export default function DestinationImageCard() {
         <ImageIcon className="w-4 h-4 text-admin-600" /> Destination photos
       </h3>
       <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-        The photo at the top of a destination&apos;s screen in the app. Paste a full https:// image URL. With no
-        photo, the app shows its plain header.
+        The photo at the top of a destination&apos;s screen in the app. Upload a JPEG, PNG or WebP (up to 10 MB;
+        it&apos;s compressed automatically) or paste a full https:// image URL. With no photo, the app shows its
+        plain header.
       </p>
 
       <div className="mt-4 grid gap-4 md:grid-cols-2 max-w-4xl">
@@ -113,6 +143,25 @@ export default function DestinationImageCard() {
                   No photo
                 </div>
               )}
+              <label
+                className={`flex items-center justify-center gap-2 w-full rounded-xl border border-dashed border-admin-300 bg-admin-50 hover:bg-admin-100 px-3 py-2 text-xs font-bold text-admin-700 cursor-pointer ${
+                  saving ? "opacity-50 pointer-events-none" : ""
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {saving ? "Uploading…" : "Upload photo"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  disabled={saving}
+                  onChange={(e) => {
+                    upload(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <div className="text-[10px] text-slate-400 text-center">or paste an image URL</div>
               <input
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}

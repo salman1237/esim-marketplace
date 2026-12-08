@@ -56,10 +56,16 @@ Judgment calls, newest first. Each: what, why, revisit-if.
 ## 2026-12-08 — FR-M01 country image: an https URL set per destination, no upload
 - `Country.image_url` (nullable, 500 chars). No backfill: there's no source
   of destination photos, and null is the honest "no photo".
-- **Set by URL only.** Upload storage does exist (`UPLOADS_DIR`, used for
-  branding), so an upload was allowed, but it isn't needed to unblock the
-  app and adds a file-handling surface; a pasted URL does the job.
-  **Revisit if** admins have no place to host photos.
+- ~~**Set by URL only.**~~ **Revisited the same day at the user's request:**
+  admins can upload too (`POST /admin/countries/{id}/image/upload`). Every
+  upload goes through `image_svc.compress_photo`: real format checked from
+  the bytes (JPEG/PNG/WebP only, so no SVG), at most 10 MB and 50 MP,
+  turned upright from its EXIF orientation, EXIF/GPS stripped, longest side
+  at most 1600 px (never enlarged), WebP quality 80. It's stored in the
+  public uploads volume (`uploads/destinations/`). `image_url` is saved as
+  a full https URL on the site's own domain (`FRONTEND_BASE_URL`), the same
+  shape as a pasted URL, so the app needs no change. A replaced photo's
+  old file is left on disk: nothing is deleted. Pasting a URL still works.
 - **https only** (422 otherwise): the storefront and the app are https, so
   an http image would be blocked or insecure. `null`/`""`/omitted clears it.
 - New `PUT /admin/countries/{id}/image`, gated like product edits

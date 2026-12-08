@@ -393,6 +393,20 @@ export const api = {
   // FR-M01: null or "" clears the destination photo.
   updateCountryImage: (token: string, countryId: number, imageUrl: string | null) =>
     fetchApi(`/api/v1/admin/countries/${countryId}/image`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ image_url: imageUrl }) }),
+  // Multipart, so not fetchApi (which sends JSON). The server compresses the
+  // photo (max 1600px, WebP, metadata stripped) before storing it.
+  uploadCountryImage: async (token: string, countryId: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(`${API_BASE}/api/v1/admin/countries/${countryId}/image/upload`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form,
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Upload failed with status ${res.status}`);
+    return res.json() as Promise<{
+      id: number; name_en: string; image_url: string;
+      original_bytes: number; stored_bytes: number; width: number; height: number;
+    }>;
+  },
   updatePopularDestinations: (token: string, countries: { id: number; is_popular: boolean; popular_order: number }[]) =>
     fetchApi("/api/v1/admin/countries/popular", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ countries }) }),
   getSupplierAccount: (token: string, refresh = false) => fetchApi(`/api/v1/admin/supplier/account${refresh ? "?refresh=true" : ""}`, { headers: { Authorization: `Bearer ${token}` } }),

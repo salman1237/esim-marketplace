@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import re
 import uuid
 import secrets
 import hashlib
@@ -41,6 +42,7 @@ from app.schemas.settings import (
     LanguageCreateRequest, TranslationUpsertRequest, UpdatePaymentMethodsRequest, UpdateLegalDocumentRequest,
 )
 from app.services.ledger_svc import LedgerService
+from app.services import image_svc
 from app.services.payment_methods_svc import get_payment_methods, set_payment_methods
 from app.services.legal_content_svc import LEGAL_TITLES, get_legal_document, save_legal_document
 from app.services import (
@@ -1882,6 +1884,61 @@ async def update_country_image(
     )
     await db.commit()
     return {"id": country.id, "name_en": country.name_en, "image_url": country.image_url}
+
+
+DESTINATION_IMAGE_DIR = Path(settings.UPLOADS_DIR) / "destinations"
+
+
+@router.post("/countries/{country_id}/image/upload", dependencies=[Depends(require_admin)])
+async def upload_country_image(
+    country_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    admin_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """FR-M01: upload a destination photo instead of pasting a URL. The
+    file is always compressed (image_svc.compress_photo: upright, metadata
+    stripped, max 1600px, WebP) before it is stored. It is served from the
+    public uploads mount, and image_url is stored as a full https URL on
+    this site, the same shape a pasted URL has, so clients need nothing
+    new. A replaced photo's old file stays on disk: nothing is deleted."""
+    country = (await db.execute(select(Country).where(Country.id == country_id))).scalar_one_or_none()
+    if not country:
+        raise HTTPException(status_code=404, detail="Country not found")
+
+    raw = await file.read(image_svc.MAX_INPUT_BYTES + 1)
+    try:
+        photo = image_svc.compress_photo(raw)
+    except image_svc.ImageRejected as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    DESTINATION_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^a-z0-9-]", "", (country.iso2 or "").lower()) or "destination"
+    filename = f"{stem}-{uuid.uuid4().hex}.webp"
+    (DESTINATION_IMAGE_DIR / filename).write_bytes(photo.data)
+    url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/api/v1/uploads/destinations/{filename}"
+
+    before = country.image_url
+    country.image_url = url
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="UPLOAD_COUNTRY_IMAGE",
+        before_state={"country_id": country.id, "image_url": before},
+        after_state={
+            "country_id": country.id, "image_url": url,
+            "original_bytes": photo.original_bytes, "stored_bytes": len(photo.data),
+            "width": photo.width, "height": photo.height,
+        },
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent")
+    )
+    await db.commit()
+    return {
+        "id": country.id, "name_en": country.name_en, "image_url": url,
+        "original_bytes": photo.original_bytes, "stored_bytes": len(photo.data),
+        "width": photo.width, "height": photo.height,
+    }
 
 
 class PopularDestinationEntry(BaseModel):
