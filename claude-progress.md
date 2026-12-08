@@ -120,6 +120,16 @@ Session log. Read first at session start, update last at session end.
   rejected, 3000 (days × daily) accepted, eSIM delivered, cost recorded
   $0.30. FR-M02 passing again. **Open (owner's call):** whether customer
   Day Pass prices should be based on the undiscounted cost.
+- **`e90485d` eSIM Access status persisted on the profile (2026-12-08).**
+  Console cancels/revokes/suspends/expiries now reach `esim_profiles.status`
+  through any telemetry fetch (webhook or refresh). Suspends save
+  `status_before_suspend` and un-suspends restore it (migration
+  `c8f2a4d61e97`, live on beta). Final states are never undone. Web My eSIMs
+  hides the QR for inactive eSIMs. Beta dry run (read-only): 6 CANCEL,
+  1 REVOKED, 5 USED_EXPIRED eSIMs still show RELEASED until their next
+  refresh. **Open, asked the owner:** (1) refresh those now? (2) should a
+  console cancel refund the customer's wallet? (Today it only refunds our
+  eSIM Access balance.)
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates
