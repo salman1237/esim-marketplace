@@ -536,3 +536,157 @@ async def test_my_esims_shows_the_bought_days_and_data(client, db_session, mock_
     fetched = (await client.get(f"/api/v1/orders/{order.id}", headers=user["headers"])).json()
     assert fetched["day_pass_days"] == 30
     assert Decimal(fetched["day_pass_total_gb"]) == Decimal(quote["total_data_gb"])
+
+
+# --- Day Pass order amount: ORD-20261208-742202 --------------------------
+# Real failure on beta: Japan 500MB/Day (P9JS074W4, $0.50/day) bought for
+# 1 day. We sent the published discounted price (5000 x 1 x 0.96 = 4800)
+# and eSIM Access answered 200006 "the batchOrder`s amount is wrong", so
+# the customer was refunded and got no eSIM. Provisioning now tries the
+# candidate amounts cheapest first.
+
+from unittest.mock import AsyncMock  # noqa: E402
+
+from app.services.catalog_sync_svc import sync_esimaccess_catalog  # noqa: E402
+from app.services.esimaccess_adapter import (  # noqa: E402
+    ORDER_AMOUNT_WRONG, ESIMAccessAdapter, day_pass_order_amounts,
+)
+from test_day_pass_quote import _raw_day_pass  # noqa: E402
+
+_AMOUNT_WRONG_BODY = {"success": False, "errorCode": "200006",
+                      "errorMsg": "the batchOrder`s amount is wrong", "obj": None}
+
+
+async def _japan_day_pass(db_session, code):
+    raw = _raw_day_pass(code)
+    raw["price"] = 5000  # the real P9JS074W4 daily price
+    with patch("app.services.catalog_sync_svc.ESIMAccessAdapter.list_packages", new=AsyncMock(return_value=[raw])):
+        await sync_esimaccess_catalog(db_session)
+    rows = (await db_session.execute(select(Product).where(Product.supplier_package_code == code))).scalars().all()
+    return {p.supplier_period_num: p for p in rows}
+
+
+def _accepts_only(accepted_amount):
+    """create_order that behaves like eSIM Access: any other amount gets the
+    real 200006 rejection (and no orderNo)."""
+    def _create(*args, **kwargs):
+        if kwargs["amount_scaled"] != accepted_amount:
+            raise ESIMAccessError(f"eSIM Access business error on esim/order: errorCode='200006'",
+                                  error_code=ORDER_AMOUNT_WRONG)
+        return {"orderNo": f"B{uuid.uuid4().hex[:15].upper()}", "transactionId": kwargs["transaction_id"]}
+    return _create
+
+
+def test_day_pass_order_amounts_are_cheapest_first():
+    assert day_pass_order_amounts(5000, 1) == (4800, 5000)
+    assert day_pass_order_amounts(5000, 30) == (123000, 150000)
+    assert day_pass_order_amounts(6500, 7) == (int(6500 * 7 * Decimal("0.92")), 45500)
+
+
+async def test_amount_rejected_then_the_next_one_is_tried_and_recorded(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "daypassamount")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _japan_day_pass(db_session, "P9TEST1")
+    res = await _wallet_checkout(client, user, rows[7].id, days=1)
+    assert res.status_code == 202, res.text
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+    assert decimal_to_scaled(Decimal(str(order.cost_amount))) == 4800  # the published discounted price
+
+    mock_esimaccess.create_order.side_effect = _accepts_only(5000)
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    calls = [c.kwargs for c in mock_esimaccess.create_order.call_args_list]
+    assert [c["amount_scaled"] for c in calls] == [4800, 5000]
+    assert all(c["period_num"] == 1 and c["package_code"] == "P9TEST1" for c in calls)
+    assert [c["transaction_id"] for c in calls] == [order.id, f"{order.id}-a2"]
+    assert order.status == OrderStatus.COMPLETED
+    assert Decimal(str(order.cost_amount)) == Decimal("0.5000")  # what was really paid
+    assert await _default_balance(db_session, user["user_id"]) == Decimal("100.0000") - Decimal(str(order.total_amount))
+
+
+async def test_the_discounted_amount_accepted_first_is_the_only_call(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "daypassfirst")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _japan_day_pass(db_session, "P9TEST2")
+    res = await _wallet_checkout(client, user, rows[7].id, days=30)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+
+    mock_esimaccess.create_order.side_effect = _accepts_only(123000)
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    assert mock_esimaccess.create_order.await_count == 1
+    assert order.status == OrderStatus.COMPLETED
+    assert Decimal(str(order.cost_amount)) == Decimal("12.3000")
+
+
+async def test_a_listed_day_pass_row_also_falls_back(client, db_session, mock_esimaccess):
+    """The synced 7-day row is priced the same way, so it had the same bug."""
+    user = await register_and_login(client, "daypasslisted")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _japan_day_pass(db_session, "P9TEST3")
+    res = await _wallet_checkout(client, user, rows[7].id)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+
+    mock_esimaccess.create_order.side_effect = _accepts_only(35000)
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    assert [c.kwargs["amount_scaled"] for c in mock_esimaccess.create_order.call_args_list] == [32200, 35000]
+    assert all(c.kwargs["period_num"] == 7 for c in mock_esimaccess.create_order.call_args_list)
+    assert order.status == OrderStatus.COMPLETED
+
+
+async def test_every_amount_rejected_refunds_once(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "daypassnone")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _japan_day_pass(db_session, "P9TEST4")
+    res = await _wallet_checkout(client, user, rows[7].id, days=1)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+
+    mock_esimaccess.create_order.side_effect = _accepts_only(-1)
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    assert mock_esimaccess.create_order.await_count == 2
+    assert order.status == OrderStatus.FAILED
+    assert await _default_balance(db_session, user["user_id"]) == Decimal("100.0000")
+
+
+async def test_any_other_error_is_not_retried(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "daypassother")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _japan_day_pass(db_session, "P9TEST5")
+    res = await _wallet_checkout(client, user, rows[7].id, days=1)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+
+    mock_esimaccess.create_order.side_effect = ESIMAccessError("balance insufficient", error_code="200007")
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    assert mock_esimaccess.create_order.await_count == 1
+    assert order.status == OrderStatus.FAILED
+
+
+async def test_fixed_data_sends_one_amount_as_before(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "fixedoneamount")
+    product = await _esimaccess_product(db_session, cost_price=Decimal("0.3000"))
+    order = await _order_for(db_session, product, user["user_id"])
+    mock_esimaccess.create_order.side_effect = _accepts_only(9999)
+
+    await checkout_svc.provision_esim(db_session, order, product, user["user_id"], user["user_id"], "USER")
+
+    assert [c.kwargs["amount_scaled"] for c in mock_esimaccess.create_order.call_args_list] == [3000]
+
+
+async def test_call_api_carries_esim_access_error_code(db_session):
+    class _Resp:
+        status_code = 200
+        text = ""
+        def json(self):
+            return _AMOUNT_WRONG_BODY
+    with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_Resp())):
+        with pytest.raises(ESIMAccessError) as exc:
+            await ESIMAccessAdapter.call_api(db_session, "esim/order", {"amount": 4800})
+    assert exc.value.error_code == ORDER_AMOUNT_WRONG

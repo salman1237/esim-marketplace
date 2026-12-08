@@ -55,6 +55,26 @@ def day_pass_total_price(daily_rate_scaled: int, period_num: int) -> int:
     return int(Decimal(daily_rate_scaled) * period_num * share)
 
 
+def day_pass_order_amounts(daily_rate_scaled: int, period_num: int) -> tuple[int, ...]:
+    """The esim/order `amount`s to try for a Day Pass, cheapest first.
+
+    Not yet confirmed which one esim/order accepts. eSIM Access's own
+    pages disagree: the Day Pass discount page (2026-12-03) says "Final
+    Price = Daily Price x Number of Days x payRatio" (the first value
+    here), and the live discountRule/list for UNLIMITED_PLAN_DISC confirms
+    payRatio 0.96 for 1-4 days. But a real order at exactly that amount
+    was rejected with 200006 (1 day, 5000 x 0.96 = 4800), and the Day
+    Pass product page says "total cost = Days Selected x Daily Plan
+    Price" (the second value).
+
+    Cheapest first, so that if esim/order accepts anything at or above
+    its price, we never pay more than the lowest amount it takes. A
+    rejected amount issues no orderNo and charges nothing."""
+    discounted = day_pass_total_price(daily_rate_scaled, period_num)
+    undiscounted = int(daily_rate_scaled) * period_num
+    return tuple(sorted({discounted, undiscounted}))
+
+
 def scaled_to_decimal(scaled) -> Decimal:
     """USD x10,000 integer -> a real Decimal amount. Every price/amount
     field on every endpoint uses this encoding (confirmed: package prices,
@@ -120,7 +140,8 @@ class ESIMAccessAdapter:
                     error_code = resp_data.get("errorCode") if isinstance(resp_data, dict) else None
                     error_text = resp_data.get("errorMsg") if isinstance(resp_data, dict) else None
                     raise ESIMAccessError(
-                        f"eSIM Access business error on {endpoint}: errorCode={error_code!r} errorMsg={error_text!r}"
+                        f"eSIM Access business error on {endpoint}: errorCode={error_code!r} errorMsg={error_text!r}",
+                        error_code=str(error_code) if error_code is not None else None,
                     )
                 return resp_data
         except ESIMAccessError:
@@ -307,5 +328,17 @@ class ESIMAccessError(Exception):
     """Raised for both transport failures and business-logic failures
     (success is not True in an otherwise-200 response) - callers that need
     to tell the two apart should inspect the message, which always states
-    which case it was (see call_api()'s two raise sites)."""
-    pass
+    which case it was (see call_api()'s two raise sites). `error_code` is
+    eSIM Access's own errorCode for a business error (a string, e.g.
+    "200006"), None for a transport failure."""
+
+    def __init__(self, message: str, error_code: str | None = None):
+        super().__init__(message)
+        self.error_code = error_code
+
+
+# esim/order's answer when `amount` isn't the price eSIM Access expects:
+# {"success": false, "errorCode": "200006", "errorMsg": "the batchOrder`s
+# amount is wrong", "obj": null} - confirmed live on beta 2026-12-08
+# (ORD-20261208-742202). No orderNo is issued, so nothing is charged.
+ORDER_AMOUNT_WRONG = "200006"

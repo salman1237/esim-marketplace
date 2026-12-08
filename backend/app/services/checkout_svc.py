@@ -20,7 +20,10 @@ from app.models.wallet import Wallet, WalletType, LedgerRefType
 from app.services.ledger_svc import LedgerService
 from app.services import agent_svc, referral_svc
 from app.services.vivape_adapter import VivaPeAdapter
-from app.services.esimaccess_adapter import ESIMAccessAdapter, ESIMAccessError, decimal_to_scaled
+from app.services.esimaccess_adapter import (
+    ORDER_AMOUNT_WRONG, ESIMAccessAdapter, ESIMAccessError, day_pass_order_amounts, decimal_to_scaled,
+    scaled_to_decimal,
+)
 from app.services.audit_svc import AuditService
 from app.core.logging import get_logger
 
@@ -390,11 +393,44 @@ async def _provision_via_esimaccess(db: AsyncSession, order: Order, product: Pro
     else:
         amount_scaled = decimal_to_scaled(Decimal(str(product.cost_price)))
         period_num = product.supplier_period_num
+    # A Day Pass's order amount isn't confirmed yet (see
+    # day_pass_order_amounts): the published discounted price was rejected
+    # live with 200006 "amount is wrong". So try each candidate, cheapest
+    # first; a rejected amount issues no orderNo and costs nothing. Every
+    # other order sends its one amount exactly as before.
+    amounts = [amount_scaled]
+    if period_num is not None and product.supplier_daily_price_scaled:
+        amounts = list(day_pass_order_amounts(product.supplier_daily_price_scaled, period_num))
     try:
-        order_obj = await ESIMAccessAdapter.create_order(
-            db, transaction_id=transaction_id, package_code=product.supplier_package_code,
-            amount_scaled=amount_scaled, period_num=period_num,
-        )
+        order_obj = None
+        for attempt, amount in enumerate(amounts):
+            # The first attempt keeps order.id as transactionId, as before.
+            # A retry gets its own fixed id (same on every re-entry, so
+            # eSIM Access's idempotency still holds for it), because
+            # whether a rejected transactionId can be reused isn't known.
+            tid = transaction_id if attempt == 0 else f"{transaction_id}-a{attempt + 1}"
+            try:
+                order_obj = await ESIMAccessAdapter.create_order(
+                    db, transaction_id=tid, package_code=product.supplier_package_code,
+                    amount_scaled=amount, period_num=period_num,
+                )
+            except ESIMAccessError as e:
+                if e.error_code == ORDER_AMOUNT_WRONG and attempt + 1 < len(amounts):
+                    logger.warning(
+                        "esimaccess_day_pass_amount_rejected_trying_next",
+                        order_id=order.id, period_num=period_num, amount_scaled=amount,
+                        next_amount_scaled=amounts[attempt + 1],
+                    )
+                    continue
+                raise
+            if amount != amount_scaled:
+                # What we really paid, so profit reports and refunds use it.
+                logger.warning(
+                    "esimaccess_day_pass_amount_differs_from_quote",
+                    order_id=order.id, period_num=period_num, quoted_scaled=amount_scaled, paid_scaled=amount,
+                )
+                order.cost_amount = scaled_to_decimal(amount)
+            break
         order_no = (order_obj or {}).get("orderNo")
         if not order_no:
             logger.warning(

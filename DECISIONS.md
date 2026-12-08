@@ -1,6 +1,34 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — Day Pass order amount: try the published price, then days × daily, cheapest first
+- **What happened:** the first real custom-days order on beta
+  (ORD-20261208-742202, Japan 500MB/Day `P9JS074W4`, $0.50/day, 1 day)
+  sent `amount` 4800 (5000 × 1 × 0.96) and eSIM Access answered
+  `200006 "the batchOrder's amount is wrong"`: no orderNo, nothing
+  charged, the customer was auto-refunded. This was the **first Day Pass
+  order with a `periodNum` ever sent** from beta. The listed 7/15-day
+  rows are priced the same way, so they were never proven either.
+- **What's known:** the live `discountRule/list` (UNLIMITED_PLAN_DISC,
+  fetched 2026-12-08) has payRatio 0.96 for 1-4 days, the same as our table.
+  eSIM Access's discount page says "Final Price = Daily Price × Days ×
+  payRatio"; their product page says "total cost = Days × Daily Plan
+  Price". The esim/order reference that defines `amount` can't be read
+  (JS-rendered docs). So the discounted figure is what their page says,
+  and it was rejected.
+- **What I did:** `day_pass_order_amounts()` gives both candidates. On
+  `200006` only, provisioning tries the next one. Cheapest goes first, so
+  if esim/order accepted "at least its price" we'd still never overpay. A
+  rejected amount charges nothing. The retry uses its own fixed
+  transactionId (`<order id>-a2`). The order records what was actually
+  paid (`cost_amount`). Fixed-data orders are unchanged.
+- **Not done until one real order confirms which amount is right:**
+  switching the customer price to it. If it's days × daily, retail
+  (priced on the discounted cost) still covers it at any selling profit
+  ≥ 22% (1/0.82), but the margin is smaller than reported in the quote.
+  **Revisit:** after the approved test order: keep only the confirmed
+  amount first and price quotes from it.
+
 ## 2026-12-08 — eSIM Access status: read smdpStatus too; "Onboard" = installed, plan not started
 - **Bug (user report):** eSIM Access's own app showed "Onboard" for an
   installed eSIM; Triptel said "Not installed yet". Only `esimStatus ==
