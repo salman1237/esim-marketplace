@@ -107,9 +107,22 @@ Session log. Read first at session start, update last at session end.
     tried with a real admin login (none used); the user can try it from the
     admin "Destination photos" card.
   - Flutter API.md updated (`6abc353`, Triptel-flutter main, not pushed).
+- **FR-M02 REOPENED (2026-12-08), fix `9a65b95` live on beta.** The first
+  real custom-days order (ORD-20261208-742202, Japan 500MB/Day, 1 day) was
+  rejected by eSIM Access: `200006 "the batchOrder's amount is wrong"` for
+  amount 4800 (their published discounted price, 5000 × 0.96; the live
+  discountRule/list confirms 0.96). No orderNo, nothing charged, customer
+  auto-refunded. It was the first Day Pass order with periodNum ever sent,
+  so the listed 7/15-day rows were never proven either. Day Pass orders now
+  try the discounted amount, then days × daily price, cheapest first, on
+  200006 only, and record what was paid. **Next step:** one approved real
+  order (smallest: Turkey 500MB/Day, 1 day, $0.288 or $0.30 wholesale) to
+  confirm which amount eSIM Access takes, then price quotes from it and
+  mark FR-M02 passing again.
 - **Full suite in a clean copy (once, after all four):** first run was
-  interrupted when the session restarted; rerun started after `63e2c73`
-  (covers everything above). Result below when it finishes.
+  interrupted twice by session restarts; not yet completed. The test DB
+  was left without currency_rates rows (fails test_topup_currency's rates
+  test with or without today's changes).
 - **Tell the user:** synced Day Pass titles can read "3E+1GB" (old title
   expression, left unchanged); beta has a PENDING KYC submission and two
   throwaway accounts from these checks; PR #8 is still open.
