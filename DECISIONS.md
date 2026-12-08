@@ -22,7 +22,14 @@ Judgment calls, newest first. Each: what, why, revisit-if.
   rejected amount charges nothing. The retry uses its own fixed
   transactionId (`<order id>-a2`). The order records what was actually
   paid (`cost_amount`). Fixed-data orders are unchanged.
-- **Not done until one real order confirms which amount is right:**
+- **Confirmed live 2026-12-08 (owner-approved order ORD-20261208-B5118B,
+  Turkey 500MB/Day, 1 day):** 2880 (discounted) -> 200006; 3000 (days ×
+  daily) -> accepted, eSIM delivered. So for 1 day, esim/order takes the
+  **undiscounted** price; the payRatio discount isn't applied to `amount`
+  (maybe credited later: `rewardType: 20`, not documented). A day count
+  above 1 hasn't been ordered live yet; the fallback still covers it.
+- **Still open, owner's call:** customer prices.
+  **Old note, written before the order (still true):**
   switching the customer price to it. If it's days × daily, retail
   (priced on the discounted cost) still covers it at any selling profit
   ≥ 22% (1/0.82), but the margin is smaller than reported in the quote.

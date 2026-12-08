@@ -115,10 +115,11 @@ Session log. Read first at session start, update last at session end.
   auto-refunded. It was the first Day Pass order with periodNum ever sent,
   so the listed 7/15-day rows were never proven either. Day Pass orders now
   try the discounted amount, then days × daily price, cheapest first, on
-  200006 only, and record what was paid. **Next step:** one approved real
-  order (smallest: Turkey 500MB/Day, 1 day, $0.288 or $0.30 wholesale) to
-  confirm which amount eSIM Access takes, then price quotes from it and
-  mark FR-M02 passing again.
+  200006 only, and record what was paid. **Confirmed with the owner's real
+  order ORD-20261208-B5118B** (Turkey 500MB/Day, 1 day, €0.86): 2880
+  rejected, 3000 (days × daily) accepted, eSIM delivered, cost recorded
+  $0.30. FR-M02 passing again. **Open (owner's call):** whether customer
+  Day Pass prices should be based on the undiscounted cost.
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates
