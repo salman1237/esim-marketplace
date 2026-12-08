@@ -30,6 +30,7 @@ from app.core.logging import get_logger
 from app.models.catalog import Product
 from app.models.esim_telemetry import ESIMTelemetry
 from app.models.order import ESIMProfile, Order
+from app.services import day_pass_svc
 from app.services.esimaccess_adapter import ESIMAccessAdapter
 from app.services.vivape_adapter import VivaPeAdapter
 
@@ -388,6 +389,9 @@ def serialize(
     install details are the point of the link, and the delivery email carrying
     it already contains the QR code and the LPA string.
     """
+    # FR-M02: a Day Pass bought for a chosen number of days shows what was
+    # bought, not the listed 7/15-day row (supplier fields pass through).
+    product = day_pass_svc.plan_for(order, product)
     allowance = data_allowance_mb(product, row)
     # Same reasoning as the allowance above: a top-up can grow the real
     # total validity past the original product's validity_days, which

@@ -127,6 +127,34 @@ ESIMACCESS_DAY_PASS_DATA_TYPES = (2, 3, 4)
 # rows), and every additional duration added multiplies that further.
 DAY_PASS_VARIANT_DAYS = (7, 15)
 
+
+def day_pass_variant(daily_price_scaled: int, daily_volume_bytes: int, days: int, profit_pct) -> dict:
+    """A Day Pass bought for `days` days: its supplier cost, Triptel's selling
+    price, and total data. The ONE place this is computed - the catalog sync
+    (the 7/15-day rows), the any-days quote and checkout (FR-M02) all call
+    it, so they can never disagree.
+
+    Tiered discount, not price x days - see day_pass_total_price's own
+    docstring for the real worked example; it raises ValueError past the
+    last confirmed band (365 days). Callers that take `days` from a
+    customer validate the range first."""
+    total_scaled = day_pass_total_price(daily_price_scaled, days)
+    cost = scaled_to_decimal(total_scaled)
+    daily_gb = Decimal(daily_volume_bytes) / Decimal(1024 ** 3)
+    return {
+        "data_amount_gb": (daily_gb * days).quantize(Decimal("0.01")),
+        "validity_days": days,
+        "cost_price": cost,
+        "retail_price": retail_price_for(cost, profit_pct),
+    }
+
+
+def day_pass_gb_label(total_gb: Decimal) -> str:
+    """3.00 -> "3", 3.50 -> "3.5": reads the way eSIM Access's own names do
+    ("Spain 3GB 30Days", not "3.00GB"). Decimal's :g doesn't strip trailing
+    zeros (f"{Decimal('7.00'):g}" is "7.00"); normalize() does."""
+    return f"{Decimal(total_gb).normalize():f}"
+
 _REGION_NAME_SUFFIX_RE = re.compile(r"\s+[\d.]+\s*(GB|MB)(/Day)?(\s+\d+\s*[Dd]ays)?\s*$", re.IGNORECASE)
 
 
@@ -243,6 +271,9 @@ def parse_esimaccess_package(p: dict, profit_pct: Decimal = DEFAULT_SELLING_PROF
         # without inventing a new column for it, matching the reference
         # doc's warning not to fold it away as a name-string oddity.
         "coverage_networks": p.get("ipExport") or None,
+        # Day Pass variants overwrite these (FR-M02); fixed data has none.
+        "supplier_daily_price_scaled": None,
+        "supplier_daily_volume_bytes": None,
     }
 
     if data_type == ESIMACCESS_FIXED_DATA_TYPE:
@@ -291,27 +322,22 @@ def parse_esimaccess_package(p: dict, profit_pct: Decimal = DEFAULT_SELLING_PROF
             label = (networks[0].get("locationName") if networks else None) or location_key
         variants = []
         for days in DAY_PASS_VARIANT_DAYS:
-            # Tiered discount formula, not price_scaled * days - see
-            # day_pass_total_price's own docstring for the real worked
-            # example (flat multiplication overcharges by a wide margin).
-            total_scaled = day_pass_total_price(price_scaled, days)
-            cost = scaled_to_decimal(total_scaled)
-            total_gb = (daily_gb * days).quantize(Decimal("0.01"))
-            # .normalize() strips trailing zeros (3.00 -> 3, 3.50 -> 3.5)
-            # so the title reads the way eSIM Access's own fixed-data
-            # names already do ("Spain 3GB 30Days", not "Spain
-            # 3.00GB 30Days") - Decimal's own :g format spec does NOT do
-            # this (verified: f"{Decimal('7.00'):g}" prints "7.00", not
-            # "7"), unlike float's.
-            gb_display = total_gb.normalize()
+            terms = day_pass_variant(price_scaled, volume_bytes, days, profit_pct)
             variants.append({
                 **common,
-                "title": f"{label} {gb_display}GB {days}Days",
-                "data_amount_gb": total_gb,
-                "validity_days": days,
-                "cost_price": cost,
-                "retail_price": retail_price_for(cost, profit_pct),
+                # Byte-for-byte the title this sync has always produced. Note
+                # str() of a normalized Decimal is scientific for round tens
+                # ("3E+1GB" for 30 GB - visible on beta); fixing that renames
+                # live products, so it's left for its own change rather than
+                # slipped in with FR-M02. New order titles use
+                # day_pass_gb_label, which prints "30".
+                "title": f"{label} {terms['data_amount_gb'].normalize()}GB {days}Days",
+                **terms,
                 "supplier_period_num": days,
+                # FR-M02: kept so any other number of days can be priced by
+                # day_pass_variant exactly the way these synced rows were.
+                "supplier_daily_price_scaled": int(price_scaled),
+                "supplier_daily_volume_bytes": int(volume_bytes),
             })
         return variants
 

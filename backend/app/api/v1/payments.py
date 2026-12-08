@@ -20,7 +20,7 @@ from app.services.shurjopay_svc import ShurjoPayService
 from app.services.currency_svc import CurrencyService
 from app.services.ledger_svc import LedgerService
 from app.services.topup_limits_svc import get_topup_limits
-from app.services import discount_svc
+from app.services import day_pass_svc, discount_svc
 from app.services.checkout_svc import resolve_beneficiary, RESELLER_ROLES
 from app.services.order_fulfilment import start_fulfilment
 from app.core.logging import get_logger
@@ -153,7 +153,11 @@ async def initiate_order_via_shurjopay(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    list_price = Decimal(str(product.retail_price))
+    # FR-M02: same server-side Day Pass pricing as the wallet path.
+    try:
+        list_price, cost_amount, day_pass = await day_pass_svc.checkout_terms(db, product, req.days)
+    except day_pass_svc.DayPassError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     try:
         discount_code, discount_amount = await discount_svc.resolve_for_checkout(
             db, req.discount_code, current_user, product, list_price
@@ -169,12 +173,13 @@ async def initiate_order_via_shurjopay(
         beneficiary_id=beneficiary_id,
         product_id=product.id,
         total_amount=total_cost,
-        cost_amount=product.cost_price,
+        cost_amount=cost_amount,
         currency=product.currency,
         payment_method=PaymentMethod.SHURJOPAY,
         status=OrderStatus.PENDING,
         is_reseller_order=req.is_buy_for_user
     )
+    day_pass_svc.apply_to_order(order, day_pass)
     db.add(order)
     await db.flush()
 

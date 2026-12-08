@@ -383,6 +383,8 @@ async def sync_esimaccess_catalog(db: AsyncSession) -> dict:
                 existing.is_unlimited = parsed["is_unlimited"]
                 existing.coverage_networks = parsed["coverage_networks"]
                 existing.coverage_country_isos = parsed["coverage_country_isos"]
+                existing.supplier_daily_price_scaled = parsed["supplier_daily_price_scaled"]
+                existing.supplier_daily_volume_bytes = parsed["supplier_daily_volume_bytes"]
                 existing.country_id = country_id
                 # Reappeared after being deactivated below, or was only
                 # ever absent for a few cycles - being seen in the feed
@@ -409,6 +411,8 @@ async def sync_esimaccess_catalog(db: AsyncSession) -> dict:
                     supplier_period_num=parsed["supplier_period_num"],
                     coverage_networks=parsed["coverage_networks"],
                     coverage_country_isos=parsed["coverage_country_isos"],
+                    supplier_daily_price_scaled=parsed["supplier_daily_price_scaled"],
+                    supplier_daily_volume_bytes=parsed["supplier_daily_volume_bytes"],
                     last_seen_in_feed_at=sync_started_at,
                 )
                 db.add(new_product)

@@ -5,7 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
 from app.models.catalog import Country, Product
-from app.schemas.catalog import CountryResponse, DestinationResponse, ProductResponse, FeaturedPackageResponse
+from app.schemas.catalog import CountryResponse, DayPassQuoteResponse, DestinationResponse, ProductResponse, FeaturedPackageResponse
+from app.core.config import settings
+from app.services import day_pass_svc
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
 
 router = APIRouter(prefix="/catalog", tags=["Catalog"])
@@ -181,3 +183,28 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     return (await _products_with_coverage(db, [product]))[0]
+
+
+@router.get("/products/{product_id}/day-pass-quote", response_model=DayPassQuoteResponse)
+async def day_pass_quote(product_id: str, days: int, db: AsyncSession = Depends(get_db)):
+    """FR-M02: a Day Pass priced for any number of days (1-365), computed
+    exactly the way the catalog sync prices the listed 7/15-day rows. 400
+    when the product isn't a Day Pass, `days` is out of range, or the
+    supplier can't sell other durations; 404 like GET /products/{id}."""
+    enabled = await get_enabled_suppliers(db)
+    product = (await db.execute(
+        select(Product).where(
+            Product.id == product_id, Product.is_active == True,  # noqa: E712
+            supplier_visible_filter(Product.supplier_reference, enabled),
+        )
+    )).scalar_one_or_none()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    try:
+        q = await day_pass_svc.quote(db, product, days)
+    except day_pass_svc.DayPassError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return DayPassQuoteResponse(
+        product_id=q.product_id, days=q.days, total_data_gb=q.total_data_gb,
+        retail_price=q.retail_price, currency=settings.BASE_CURRENCY,
+    )

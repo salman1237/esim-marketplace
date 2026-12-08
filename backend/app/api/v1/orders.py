@@ -14,7 +14,7 @@ from app.models.wallet import Wallet, WalletType, LedgerRefType
 from app.models.order import Order, OrderStatus, PaymentMethod, ESIMProfile
 from app.schemas.order import OrderCreateRequest, OrderResponse, ESIMProfileResponse
 from app.services.ledger_svc import LedgerService
-from app.services import discount_svc
+from app.services import day_pass_svc, discount_svc
 from app.services.checkout_svc import resolve_beneficiary, RESELLER_ROLES
 from app.services.email_svc import EmailService
 from app.services.order_fulfilment import start_fulfilment
@@ -63,7 +63,12 @@ async def checkout_esim(
     if req.payment_method != PaymentMethod.WALLET:
         raise HTTPException(status_code=400, detail="Use POST /payments/shurjopay/order-initiate for gateway checkout")
 
-    list_price = Decimal(str(product.retail_price))
+    # FR-M02: a Day Pass for a chosen number of days is priced server-side
+    # by the same function the catalog sync uses; never a client price.
+    try:
+        list_price, cost_amount, day_pass = await day_pass_svc.checkout_terms(db, product, req.days)
+    except day_pass_svc.DayPassError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     # A bad code is an error, not a silent full-price charge.
     try:
         discount_code, discount_amount = await discount_svc.resolve_for_checkout(
@@ -90,12 +95,13 @@ async def checkout_esim(
         # What was actually charged - so the wallet debit, the refund on
         # failure, the profit report and the commission all use one figure.
         total_amount=total_cost,
-        cost_amount=product.cost_price,
+        cost_amount=cost_amount,
         currency=product.currency,
         payment_method=PaymentMethod.WALLET,
         status=OrderStatus.PROCESSING,
         is_reseller_order=req.is_buy_for_user
     )
+    day_pass_svc.apply_to_order(order, day_pass)
     db.add(order)
     await db.flush()
 
@@ -111,7 +117,7 @@ async def checkout_esim(
             db, current_user.id, total_cost,
             LedgerRefType.ORDER_PURCHASE,
             ref_id=order.id,
-            description=f"Purchase eSIM: {product.title_en}",
+            description=f"Purchase eSIM: {day_pass_svc.plan_for(order, product).title_en}",
             idempotency_prefix=f"order-debit-{order.id}",
         )
     except ValueError as e:
@@ -165,6 +171,8 @@ async def list_my_esims(current_user: User = Depends(get_current_user), db: Asyn
     res = await db.execute(query)
     results = []
     for profile, order, product in res.all():
+        # FR-M02: a custom-days Day Pass shows what was bought.
+        product = day_pass_svc.plan_for(order, product)
         results.append({
             "id": profile.id,
             # FR-C205: sharing "this order" in a support chat message needs

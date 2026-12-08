@@ -30,6 +30,14 @@ class Order(Base):
     # Supplier cost of the product at the moment of purchase, so the sales
     # report's profit stays true after later cost or profit % changes.
     cost_amount = Column(Numeric(18, 4), nullable=True)
+    # FR-M02: set only when a Day Pass was bought for a customer-chosen
+    # number of days. The order's product row is the package's 7- or 15-day
+    # variant, so these - not the product's own validity/data - are what
+    # was actually bought, and what provisioning sends eSIM Access
+    # (periodNum, with cost_amount above as the price). NULL = the product
+    # exactly as listed (unchanged behaviour).
+    day_pass_days = Column(Integer, nullable=True)
+    day_pass_total_gb = Column(Numeric(10, 2), nullable=True)
     currency = Column(String(10), default="EUR")
     # A discount code applied at checkout. total_amount above is already net
     # of it - this is kept so the sales report can separate "we sold cheaper"

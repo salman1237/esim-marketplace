@@ -23,6 +23,10 @@ class OrderCreateRequest(BaseModel):
     # back to the app's custom URL scheme instead of the web frontend. No
     # effect on the WALLET path, which never redirects anywhere.
     mobile: bool = False
+    # FR-M02: buy a Day Pass product for this many days (1-365) instead of
+    # its listed period. The server prices it (day_pass_svc) - a client
+    # never sends a price. Omitted = the product exactly as listed.
+    days: Optional[int] = None
 
 class ESIMProfileResponse(BaseModel):
     id: str
@@ -52,6 +56,10 @@ class OrderResponse(BaseModel):
     payment_method: PaymentMethod
     status: OrderStatus
     created_at: datetime
+    # FR-M02: set when a Day Pass was bought for a custom number of days -
+    # what was actually bought, rather than the listed product's period.
+    day_pass_days: Optional[int] = None
+    day_pass_total_gb: Optional[Decimal] = None
     esim_profile: Optional[ESIMProfileResponse] = None
 
     class Config:

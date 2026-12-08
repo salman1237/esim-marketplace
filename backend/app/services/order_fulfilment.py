@@ -29,7 +29,7 @@ from app.services.checkout_svc import (
     complete_from_supplier_trx,
     _refund_failed_order,
 )
-from app.services import esim_telemetry_svc, notify_svc, referral_svc
+from app.services import day_pass_svc, esim_telemetry_svc, notify_svc, referral_svc
 from app.services.email_svc import EmailService
 from app.services.webhook_svc import deliver_webhook
 
@@ -43,6 +43,9 @@ GIVE_UP_AFTER = timedelta(minutes=60)
 
 
 async def _send_confirmation(db, order: Order, product: Product, profile) -> None:
+    # A Day Pass bought for a chosen number of days is described by what
+    # was bought (FR-M02), not the listed 7/15-day row it was bought from.
+    product = day_pass_svc.plan_for(order, product)
     buyer = (await db.execute(select(User).where(User.id == order.buyer_id))).scalar_one_or_none()
     # The platform's transaction alert. Sent regardless of whether the
     # recipient's delivery email can be addressed, because the sale happened

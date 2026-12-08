@@ -56,6 +56,16 @@ class DestinationResponse(BaseModel):
     country: CountryResponse
     products: List[ProductResponse]
 
+class DayPassQuoteResponse(BaseModel):
+    """FR-M02: GET /catalog/products/{id}/day-pass-quote. The server's own
+    price for that many days - the same figure checkout will charge."""
+    product_id: str
+    days: int
+    total_data_gb: Decimal
+    retail_price: Decimal
+    currency: str
+
+
 class FeaturedPackageResponse(BaseModel):
     """One admin-picked product for the storefront's top "Global" card -
     see GET /catalog/featured. A cheap, flat summary so a search-sheet

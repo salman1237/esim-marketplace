@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Numeric, Integer, Text, Index
+from sqlalchemy import BigInteger, Column, String, Boolean, DateTime, ForeignKey, Numeric, Integer, Text, Index
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
@@ -59,6 +59,14 @@ class Product(Base):
     # (supplier_package_code, this column) can't collide among eSIM
     # Access rows.
     supplier_period_num = Column(Integer, nullable=True)
+    # FR-M02: a Day Pass's real per-day terms from eSIM Access (price in its
+    # x10,000 encoding, data in bytes), stored by the sync so any number of
+    # days can be priced exactly the way the synced 7/15-day rows are
+    # (catalog_parsing.day_pass_variant). A synced row only keeps its own
+    # totals, and the daily data can't be recovered exactly from a rounded
+    # total. NULL for every fixed-data and VivaPe row.
+    supplier_daily_price_scaled = Column(Integer, nullable=True)
+    supplier_daily_volume_bytes = Column(BigInteger, nullable=True)
     country_id = Column(Integer, ForeignKey("countries.id"), nullable=False, index=True)
     title_en = Column(String(150), nullable=False)
     title_bn = Column(String(150), nullable=True)

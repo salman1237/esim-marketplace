@@ -376,3 +376,163 @@ async def test_recovery_raises_not_ready_rather_than_refunding_when_still_pendin
     with pytest.raises(checkout_svc.EsimNotReadyYet):
         await checkout_svc.complete_from_supplier_trx(db_session, order, product, actor_id=None, actor_role="SYSTEM")
     assert order.status == OrderStatus.PROCESSING  # untouched - caller decides what happens next
+
+
+# --- FR-M02: a Day Pass bought for any number of days --------------------
+# The product comes from the real catalog sync on a fake feed (see
+# test_day_pass_quote.py), and the charge is checked against the public
+# quote endpoint - so "quote = checkout charge" is tested end to end.
+
+from unittest.mock import patch  # noqa: E402
+
+from app.services import day_pass_svc  # noqa: E402
+from app.services.esimaccess_adapter import decimal_to_scaled  # noqa: E402
+from conftest import create_test_product, fund_wallet  # noqa: E402
+from test_day_pass_quote import _synced_day_pass  # noqa: E402
+
+_FAKE_SP = {"checkout_url": "https://sandbox.shurjopayment.com/pay/fake123", "sp_order_id": "spFAKE123"}
+
+
+async def _quoted(client, product_id, days) -> dict:
+    res = await client.get(f"/api/v1/catalog/products/{product_id}/day-pass-quote", params={"days": days})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+async def _wallet_checkout(client, user, product_id, days=None):
+    body = {"product_id": product_id, "payment_method": "WALLET"}
+    if days is not None:
+        body["days"] = days
+    # Provisioning runs in a background task; these tests drive it directly.
+    with patch("app.api.v1.orders.start_fulfilment"):
+        return await client.post("/api/v1/orders/checkout", json=body, headers=user["headers"])
+
+
+async def test_day_pass_wallet_checkout_charges_exactly_the_quote(client, db_session):
+    user = await register_and_login(client, "daypasswallet")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _synced_day_pass(db_session, code="DPWALLET")
+    quote = await _quoted(client, rows[7].id, 30)
+
+    res = await _wallet_checkout(client, user, rows[7].id, days=30)
+    assert res.status_code == 202, res.text
+    body = res.json()
+    assert Decimal(body["total_amount"]) == Decimal(quote["retail_price"])
+    assert body["day_pass_days"] == 30
+    assert Decimal(body["day_pass_total_gb"]) == Decimal(quote["total_data_gb"])
+
+    order = (await db_session.execute(select(Order).where(Order.id == body["id"]))).scalar_one()
+    expected_q = await day_pass_svc.quote(db_session, rows[7], 30)
+    assert Decimal(str(order.cost_amount)) == expected_q.cost_price
+    assert await _default_balance(db_session, user["user_id"]) == Decimal("100.0000") - Decimal(quote["retail_price"])
+
+
+async def test_day_pass_checkout_without_days_is_unchanged(client, db_session):
+    user = await register_and_login(client, "daypassasis")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _synced_day_pass(db_session, code="DPASIS")
+
+    res = await _wallet_checkout(client, user, rows[7].id)
+    assert res.status_code == 202, res.text
+    body = res.json()
+    assert Decimal(body["total_amount"]) == Decimal(str(rows[7].retail_price))
+    assert body["day_pass_days"] is None
+    order = (await db_session.execute(select(Order).where(Order.id == body["id"]))).scalar_one()
+    assert Decimal(str(order.cost_amount)) == Decimal(str(rows[7].cost_price))
+
+
+@pytest.mark.parametrize("days", [0, 366])
+async def test_day_pass_checkout_out_of_range_is_400_and_never_debits(client, db_session, days):
+    user = await register_and_login(client, "daypassrange")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _synced_day_pass(db_session, code="DPRANGE")
+
+    res = await _wallet_checkout(client, user, rows[7].id, days=days)
+    assert res.status_code == 400, res.text
+    assert await _default_balance(db_session, user["user_id"]) == Decimal("100.0000")
+
+
+async def test_days_on_a_fixed_data_package_is_400_and_never_debits(client, db_session):
+    user = await register_and_login(client, "daypassfixed")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    product = await create_test_product(db_session)
+
+    res = await _wallet_checkout(client, user, product.id, days=10)
+    assert res.status_code == 400, res.text
+    assert await _default_balance(db_session, user["user_id"]) == Decimal("100.0000")
+    assert (await db_session.execute(select(Order).where(Order.product_id == product.id))).first() is None
+
+
+async def test_day_pass_shurjopay_order_total_is_the_quote(client, db_session):
+    user = await register_and_login(client, "daypassgateway")
+    rows = await _synced_day_pass(db_session, code="DPGATEWAY")
+    quote = await _quoted(client, rows[15].id, 20)
+
+    with patch("app.api.v1.payments.ShurjoPayService.initiate_payment", return_value=_FAKE_SP):
+        res = await client.post(
+            "/api/v1/payments/shurjopay/order-initiate",
+            json={"product_id": rows[15].id, "payment_method": "SHURJOPAY", "days": 20},
+            headers=user["headers"],
+        )
+    assert res.status_code == 200, res.text
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["order_id"]))).scalar_one()
+    assert Decimal(str(order.total_amount)) == Decimal(quote["retail_price"])
+    assert order.day_pass_days == 20
+    assert Decimal(str(order.day_pass_total_gb)) == Decimal(quote["total_data_gb"])
+
+
+async def test_day_pass_shurjopay_with_days_on_a_fixed_package_is_400(client, db_session):
+    user = await register_and_login(client, "daypassgwfixed")
+    product = await create_test_product(db_session)
+    with patch("app.api.v1.payments.ShurjoPayService.initiate_payment", return_value=_FAKE_SP):
+        res = await client.post(
+            "/api/v1/payments/shurjopay/order-initiate",
+            json={"product_id": product.id, "payment_method": "SHURJOPAY", "days": 10},
+            headers=user["headers"],
+        )
+    assert res.status_code == 400, res.text
+
+
+async def test_provisioning_sends_the_bought_days_and_cost_to_esimaccess(client, db_session, mock_esimaccess):
+    """The supplier must be told the days the customer bought (periodNum),
+    not the synced row's 7, and the order's own cost (amount_scaled) -
+    eSIM Access checks the amount against its price for that period."""
+    user = await register_and_login(client, "daypassprovision")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _synced_day_pass(db_session, code="DPPROV")
+    res = await _wallet_checkout(client, user, rows[7].id, days=30)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    _, kwargs = mock_esimaccess.create_order.call_args
+    assert kwargs["period_num"] == 30
+    assert kwargs["package_code"] == "DPPROV"
+    assert kwargs["amount_scaled"] == decimal_to_scaled(Decimal(str(order.cost_amount)))
+    # Independent oracle: 6500/day x 30 days x 0.82 (the 20-365 day band).
+    assert kwargs["amount_scaled"] == int(6500 * 30 * Decimal("0.82"))
+    assert order.status == OrderStatus.COMPLETED
+
+
+async def test_my_esims_shows_the_bought_days_and_data(client, db_session, mock_esimaccess):
+    user = await register_and_login(client, "daypassmine")
+    await fund_wallet(db_session, user["user_id"], Decimal("100.0000"))
+    rows = await _synced_day_pass(db_session, code="DPMINE")
+    quote = await _quoted(client, rows[7].id, 30)
+    res = await _wallet_checkout(client, user, rows[7].id, days=30)
+    order = (await db_session.execute(select(Order).where(Order.id == res.json()["id"]))).scalar_one()
+    await checkout_svc.provision_esim(db_session, order, rows[7], user["user_id"], user["user_id"], "USER")
+    await db_session.commit()
+
+    mine = (await client.get("/api/v1/orders/my-esims", headers=user["headers"])).json()
+    assert len(mine) == 1
+    gb_label = day_pass_svc.day_pass_gb_label(Decimal(quote["total_data_gb"]))
+    assert mine[0]["validity_days"] == 30
+    assert Decimal(str(mine[0]["data_amount_gb"])) == Decimal(quote["total_data_gb"])
+    assert mine[0]["product_title"].endswith(f" {gb_label}GB 30Days")
+    assert "7Days" not in mine[0]["product_title"]
+
+    fetched = (await client.get(f"/api/v1/orders/{order.id}", headers=user["headers"])).json()
+    assert fetched["day_pass_days"] == 30
+    assert Decimal(fetched["day_pass_total_gb"]) == Decimal(quote["total_data_gb"])

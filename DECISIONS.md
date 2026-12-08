@@ -1,6 +1,38 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — FR-M02 Day Pass for any days: one pricing function, daily terms stored, order keeps what was bought
+- **One pricing function.** `catalog_parsing.day_pass_variant` prices a Day
+  Pass for N days (confirmed eSIM Access bands × the admin selling profit).
+  The catalog sync, `GET /catalog/products/{id}/day-pass-quote` and both
+  checkouts (wallet, ShurjoPay) all call it, so a quote, the charge and the
+  synced 7/15-day rows can't disagree (tested: quoting 7/15 days equals
+  the synced rows exactly). The client never sends a price.
+- **Daily terms on the product.** `supplier_daily_price_scaled`/
+  `supplier_daily_volume_bytes`, written by the eSIM Access sync. A synced
+  row only had totals, and the daily volume can't be recovered exactly from
+  a rounded GB total. No backfill: the sync runs at every startup, so beta
+  fills them on deploy. A Day Pass row the sync hasn't refreshed yet gets
+  a 400 ("can't be priced for other durations yet"), never a guessed price.
+- **Range 1-365.** 365 is the top of the last confirmed band; nothing past
+  it is priced. Only eSIM Access products: VivaPe's create-transaction has
+  no period field, so `days` on a VivaPe product is a 400.
+- **The order keeps what was bought.** `orders.day_pass_days`/
+  `day_pass_total_gb`; `cost_amount` is the quoted cost. Provisioning sends
+  `periodNum = day_pass_days` and `amount = cost_amount` to eSIM Access.
+  Customer views (My eSIMs, eSIM status/tracking, delivery email, wallet
+  ledger line) go through `day_pass_svc.plan_for(order, product)`, which
+  shows the bought days/GB/title. `days` omitted = exactly the old flow.
+- **Known limitation:** admin sales reports and reseller order lists still
+  show the product row's title/data/validity (e.g. "7Days" for a 30-day
+  purchase); the amounts charged there are correct. **Revisit if** staff
+  are confused by it: route those through `plan_for` too.
+- **Left as is:** a synced Day Pass title can print the GB in scientific
+  notation ("3E+1GB") when the total is a round multiple of 10. That's the
+  existing title expression, kept byte-identical so this change doesn't
+  rename every synced product; the custom-days title uses a fixed format.
+  Flagged to the user separately.
+
 ## 2026-12-08 — FR-M01 country image: an https URL set per destination, no upload
 - `Country.image_url` (nullable, 500 chars). No backfill: there's no source
   of destination photos, and null is the honest "no photo".
