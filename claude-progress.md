@@ -125,11 +125,19 @@ Session log. Read first at session start, update last at session end.
   through any telemetry fetch (webhook or refresh). Suspends save
   `status_before_suspend` and un-suspends restore it (migration
   `c8f2a4d61e97`, live on beta). Final states are never undone. Web My eSIMs
-  hides the QR for inactive eSIMs. Beta dry run (read-only): 6 CANCEL,
-  1 REVOKED, 5 USED_EXPIRED eSIMs still show RELEASED until their next
-  refresh. **Open, asked the owner:** (1) refresh those now? (2) should a
-  console cancel refund the customer's wallet? (Today it only refunds our
-  eSIM Access balance.)
+  hides the QR for inactive eSIMs.
+- **`a1f3497` + `fcb5ac6` customer refund on cancel (owner: "refund only if
+  never installed, then refresh the 12").** A cancel (console via
+  webhook/refresh, or admin) refunds the buyer only if the eSIM never
+  reached a phone. It goes through the failed-order refund funnel with the
+  same idempotency keys; the order becomes CANCELLED. `fcb5ac6` fixed a gap
+  found live: 6 profiles had become CANCELLED between the two deploys, and
+  the refund only ran on a status change. It now runs on any CANCEL answer
+  while the order is COMPLETED. **Beta, done with owner approval:** 6
+  never-installed cancels refunded once each (2 × €0.90 + 4 × €2.67 =
+  €12.48, audited `ESIM_CANCELLED_REFUNDED`); 1 REVOKED and 5 USED_EXPIRED
+  updated, not refunded. Merchant/agent commissions are not reversed (none
+  on these 6).
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates
