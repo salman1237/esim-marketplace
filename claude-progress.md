@@ -1,6 +1,31 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## Current state (2026-12-08): mobile feedback APIs queued (FR-M01..M04)
+- **Why:** the mobile app (`Triptel-flutter`) got its first round of user
+  feedback (its FR-F01–F17). Four pieces need backend APIs, and the app
+  has them marked `blocked`.
+- **Active feature:** none. **Next step:** start FR-M04 (public FAQ, the
+  smallest), then M03 (KYC document type), M01 (country image), and M02
+  (Day Pass any-days; touches checkout and money, so ask before any real
+  beta order). Specs: docs/Functional_Requirements.md §K. Verification
+  commands are in feature_list.json.
+- **After each one ships to beta:** document it in
+  `Triptel-flutter/docs/API.md` (Cross-repo rule), then tell the mobile
+  harness which FR to unblock:
+
+  | Backend FR | Unblocks in `Triptel-flutter` |
+  |---|---|
+  | M04 | FR-R23 |
+  | M03 | FR-F15 (document type) |
+  | M01 | FR-F03 |
+  | M02 | FR-F06 (any days) |
+- Uncommitted local changes were already in this working tree when these
+  docs were written (`.github/workflows/deploy.yml`, `.gitignore`,
+  `backend/app/core/security.py`, `backend/requirements-dev.txt`,
+  `backend/tests/conftest.py`). They're the user's, not part of this queue:
+  check with the user before committing them.
+
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta
   (see "Real production bug" entry below - the proxy-verification gap

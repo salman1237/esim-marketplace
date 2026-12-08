@@ -6,7 +6,8 @@
     "Only a passing verification command (proven to fail when reverted) moves an item to passing.",
     "Order = build order. Backend transport (C101-C107) must land before any frontend item that depends on it.",
     "FR-C4xx (guest chat) and FR-C5xx (AI/RAG assistant) added 2026-11-20 - see docs/Functional_Requirements.md secs H/I, docs/Architecture.md, DECISIONS.md. Build order: C401-C405 (guest backend) -> C406-C407 (guest frontend) -> C501-C505 (KB + retrieval) -> C506-C511 (AI reply + handoff) -> C512 (admin visibility).",
-    "2026-11-29: FR-C501-C505 simplified - no pgvector/kb_chunks/embedding model, plain keyword SQL against existing tables + a new faq_articles table instead. See DECISIONS.md. esim-db-beta's pgvector/pgvector:pg16 image swap (done) and the prod PR #8 (open, unmerged) are no longer required by this feature but are harmless/left as the user's call."
+    "2026-11-29: FR-C501-C505 simplified - no pgvector/kb_chunks/embedding model, plain keyword SQL against existing tables + a new faq_articles table instead. See DECISIONS.md. esim-db-beta's pgvector/pgvector:pg16 image swap (done) and the prod PR #8 (open, unmerged) are no longer required by this feature but are harmless/left as the user's call.",
+    "2026-12-08: FR-M01..M04 added for the mobile app's feedback round 1 (Triptel-flutter FR-F03/F06/F15 + FR-R23). Backend only; mirror each shipped endpoint into Triptel-flutter/docs/API.md. Build order M04 -> M03 -> M01 -> M02 (M02 touches checkout/money: ask before any real beta order)."
   ],
   "features": [
     {
@@ -274,6 +275,34 @@
       "verification": "cd backend && python -m pytest tests/test_ai_svc.py -k order",
       "state": "passing",
       "evidence": "test_latest_order_question_posts_that_orders_card, test_show_me_my_orders_posts_a_card_per_order_text_on_the_first, test_the_ai_can_never_show_another_customers_order; handoff test asserts status OPEN + ai_enabled false; listing test asserts ANSWERED."
+    },
+    {
+      "id": "FR-M04",
+      "behavior": "Public GET /support/faq: active FaqArticle list with ?q= and ?tag=",
+      "verification": "cd backend && python -m pytest tests/test_support_faq_public.py",
+      "state": "not_started",
+      "evidence": null
+    },
+    {
+      "id": "FR-M03",
+      "behavior": "KYC document_type (PASSPORT|NID|DRIVING_LICENSE|BIRTH_CERTIFICATE|OTHER) on submit, /kyc/me and admin review",
+      "verification": "cd backend && python -m pytest tests/test_kyc_document_type.py",
+      "state": "not_started",
+      "evidence": null
+    },
+    {
+      "id": "FR-M01",
+      "behavior": "Country.image_url (nullable) on CountryResponse + admin catalog editor field",
+      "verification": "cd backend && python -m pytest tests/test_country_image.py",
+      "state": "not_started",
+      "evidence": null
+    },
+    {
+      "id": "FR-M02",
+      "behavior": "Day Pass any-days: GET /catalog/products/{id}/day-pass-quote?days=N + checkout days param priced server-side",
+      "verification": "cd backend && python -m pytest tests/test_day_pass_quote.py tests/test_esimaccess_checkout.py",
+      "state": "not_started",
+      "evidence": null
     }
   ]
 }

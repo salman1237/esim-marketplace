@@ -207,3 +207,60 @@ Tracked in `Triptel-flutter/docs/Functional_Requirements.md` as its own
 FR range, `blocked` until the corresponding web FR here is live on beta.
 This applies to guest chat (H) and the AI assistant (I) the same way it
 already applies to A-C.
+
+---
+
+## K. Mobile app feedback round 1: backend APIs (added 2026-12-08)
+Source: the mobile app's feedback round 1 (`Triptel-flutter`
+docs/Functional_Requirements.md §R, FR-F01–F17). The app builds everything
+it can client-side. These FRs are the backend pieces it is **blocked** on.
+Same rules as the rest of this file: real data only, EUR storage
+(`settings.BASE_CURRENCY`), and the ownership rule unchanged. Mirror every
+shipped endpoint into `Triptel-flutter/docs/API.md` (Cross-repo, CLAUDE.md),
+then unblock the matching Flutter FR.
+
+- **FR-M01 Country image.** Add a nullable `Country.image_url` (Alembic
+  migration; no backfill). Return it on `CountryResponse`, so it appears in
+  `GET /catalog/countries` and `GET /catalog/destinations/{slug}` (`country`
+  object). Admins set it in the existing admin catalog editor: a URL field
+  (an upload is optional, using the existing upload storage if one exists).
+  Null stays null: the app shows its purple header then.
+  *Unblocks Flutter FR-F03.*
+- **FR-M02 Day Pass for any number of days.** Today a Day Pass is only
+  buyable as the synced SKUs (`DAY_PASS_VARIANT_DAYS = (7, 15)`), but eSIM
+  Access prices any `periodNum` 1–365 via
+  `esimaccess_adapter.day_pass_total_price` and the confirmed bands.
+  - Add a public `GET /catalog/products/{id}/day-pass-quote?days=N` →
+    `{"product_id","days","total_data_gb","retail_price","currency":"EUR"}`.
+    The retail price is computed the same way the sync job prices that
+    product (the cost from the bands, then the same markup and rounding).
+    400 when the product isn't a Day Pass, `days` is outside 1–365, or the
+    supplier doesn't support it (VivaPe Day Pass products: only their own
+    synced period, unless their API is confirmed to take a period).
+  - Checkout (`POST /checkout`, wallet and ShurjoPay paths) accepts an
+    optional `days` for a Day Pass product. The server recomputes the price
+    from the quote logic and never trusts a client price. It passes
+    `period_num=days` to `ESIMAccessAdapter.create_order` and stores the
+    bought days and total GB on the order/eSIM.
+  - Tests: band boundaries (4/5, 9/10, 19/20, 29/30, 365, 366 → 400),
+    quote = checkout charge, and `period_num` reaching the adapter (mocked).
+  - **Real money:** verify on beta with mocks plus the smallest real test
+    order only, and ask the user first (CLAUDE.md "Still stop and ask").
+  *Unblocks the arbitrary-days part of Flutter FR-F06.*
+- **FR-M03 KYC document type.** Add `KYCSubmission.document_type`, an enum:
+  `PASSPORT | NID | DRIVING_LICENSE | BIRTH_CERTIFICATE | OTHER`. The
+  migration defaults existing rows to `NID`.
+  - `POST /kyc/submit` takes an optional `document_type` form field
+    (default `NID`, so old clients keep working). `nid_number` now means
+    "document number"; keep the field name for compatibility.
+  - `GET /kyc/me` returns `document_type`, and the admin KYC review list and
+    detail show it.
+  - Tests: default, each value, invalid → 422.
+  *Unblocks the document-type part of Flutter FR-F15.*
+- **FR-M04 Public FAQ read endpoint.** `GET /support/faq` (public, no auth)
+  returns the active `FaqArticle`s: `[{"id","title","body","tags":[...]}]`,
+  sorted the way the admin orders them (or by title). It takes an optional
+  `?q=` (case-insensitive title/body/tag match) and an optional `?tag=`.
+  Inactive articles are never returned. Tests: active-only, search, empty
+  list. *Unblocks Flutter FR-R23.*
+

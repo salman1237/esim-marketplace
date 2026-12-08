@@ -1,6 +1,22 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08: Mobile feedback round 1 needs four backend APIs (FR-M01..M04)
+- **Country image (M01):** a plain nullable URL on `Country`, set by admins.
+  It isn't derived or scraped: no source of destination photos exists
+  today, and inventing one would break the real-data rule.
+- **Day Pass any-days (M02):** a quote endpoint plus server-side pricing in
+  checkout. The client never sends a price. It reuses the confirmed
+  `_DAY_PASS_BANDS`, and anything past 365 days fails loudly, as the
+  adapter already does.
+- **KYC document type (M03):** the field defaults to `NID`, so existing
+  rows and older app builds keep working. `nid_number` keeps its name.
+- **Public FAQ (M04):** read-only, active rows only. Admin CRUD stays at
+  `/admin/faq`.
+- These docs were written from the `Triptel-flutter` session. That session
+  did not commit them, because the user had unrelated uncommitted changes
+  in this tree.
+
 ## 2026-11-29 — AI assistant: tool calling instead of keyword-stuffed context
 **What I did:** replaced kb_svc.build_context() (keyword-match the raw
 message, paste matches into the prompt) with a tool-calling loop - the
