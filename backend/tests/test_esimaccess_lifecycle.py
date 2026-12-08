@@ -221,3 +221,20 @@ async def test_get_webhook_url(client, promote_role):
         res = await client.get("/api/v1/admin/esimaccess/webhook", headers=admin["headers"])
     assert res.status_code == 200, res.text
     assert res.json()["webhook_url"] == "https://example.test/hook"
+
+
+async def test_admin_suspend_then_unsuspend_restores_the_prior_status(client, db_session, promote_role):
+    """A RELEASED (not yet installed) eSIM that's suspended and resumed is
+    RELEASED again, not ACTIVE."""
+    admin = await _admin(client, promote_role)
+    profile, _order, _product = await _esimaccess_profile(client, db_session, status=ESIMStatus.RELEASED)
+
+    with patch.object(admin_module.ESIMAccessAdapter, "suspend_esim", AsyncMock(return_value={})):
+        assert (await client.post(f"/api/v1/admin/esims/{profile.id}/suspend", headers=admin["headers"])).status_code == 200
+    await db_session.refresh(profile)
+    assert (profile.status, profile.status_before_suspend) == (ESIMStatus.SUSPENDED, ESIMStatus.RELEASED)
+
+    with patch.object(admin_module.ESIMAccessAdapter, "unsuspend_esim", AsyncMock(return_value={})):
+        assert (await client.post(f"/api/v1/admin/esims/{profile.id}/unsuspend", headers=admin["headers"])).status_code == 200
+    await db_session.refresh(profile)
+    assert (profile.status, profile.status_before_suspend) == (ESIMStatus.RELEASED, None)

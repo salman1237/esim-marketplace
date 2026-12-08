@@ -1,6 +1,34 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — eSIM Access status changes are persisted on the profile, whoever made them
+- **Bug (user report):** an eSIM cancelled, revoked, suspended or expired
+  in the eSIM Access console never changed `esim_profiles.status`. Only the
+  admin endpoints set it, and the ESIM_STATUS webhook / telemetry refresh
+  only updated the telemetry row. So `/orders/my-esims` kept saying
+  RELEASED.
+- **What I did:** every eSIM Access telemetry fetch (webhook or refresh)
+  now runs `sync_profile_status`: CANCEL→CANCELLED, REVOKED→REVOKED,
+  SUSPENDED→SUSPENDED, USED_EXPIRED/UNUSED_EXPIRED→EXPIRED. eSIM Access is
+  the source of truth for these; they are states of the eSIM itself.
+- **Un-suspend:** new `esim_profiles.status_before_suspend` (migration
+  `c8f2a4d61e97`, reuses the `esimstatus` type) is saved on any suspend
+  (telemetry or admin). IN_USE/GOT_RESOURCE on a SUSPENDED profile restores
+  it. A profile suspended before this existed falls back to the new state's
+  meaning (IN_USE→ACTIVE, GOT_RESOURCE→RELEASED). The admin unsuspend now
+  restores the saved status too, instead of always ACTIVE.
+- **Final states stay final:** CANCELLED/REVOKED/EXPIRED are never undone
+  by a later "in service" answer. USED_UP, unknown values, a failed fetch
+  and VivaPe eSIMs leave the status alone.
+- **Web My eSIMs:** a cancelled/revoked/expired/suspended eSIM shows a grey
+  badge and a short note instead of "Ready to install" and the QR code.
+- **Known limit, not changed:** forced refreshes (including webhooks) have
+  a 45 s cooldown, so a second webhook within 45 s of the first is skipped.
+  The next normal read after the 5 min TTL catches up.
+- **Asked the owner, not decided:** a console cancel refunds the
+  wholesale cost to our eSIM Access balance, not the customer's wallet.
+  Nothing here refunds the customer.
+
 ## 2026-12-08 — Day Pass order amount: try the published price, then days × daily, cheapest first
 - **What happened:** the first real custom-days order on beta
   (ORD-20261208-742202, Japan 500MB/Day `P9JS074W4`, $0.50/day, 1 day)

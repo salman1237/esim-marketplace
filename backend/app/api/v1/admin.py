@@ -1387,6 +1387,8 @@ async def admin_suspend_esim(
         await ESIMAccessAdapter.suspend_esim(db, iccid=profile.iccid)
     except ESIMAccessError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if profile.status != ESIMStatus.SUSPENDED:
+        profile.status_before_suspend = profile.status
     profile.status = ESIMStatus.SUSPENDED
     await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_SUSPEND", profile)
     await db.commit()
@@ -1402,12 +1404,11 @@ async def admin_unsuspend_esim(
         await ESIMAccessAdapter.unsuspend_esim(db, iccid=profile.iccid)
     except ESIMAccessError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    # Resumed service isn't any of the statuses this project already
-    # tracks for a live profile (ALLOCATED/RELEASED/INSTALLED/ACTIVE) -
-    # ACTIVE is the closest existing meaning ("back in service") without
-    # inventing yet another value for what the next telemetry refresh
-    # will describe precisely anyway via esimStatus.
-    profile.status = ESIMStatus.ACTIVE
+    # Back to what it was before the suspend (saved by admin_suspend_esim
+    # or by a telemetry sync). A profile suspended before that was saved
+    # gets ACTIVE, the closest meaning of "back in service".
+    profile.status = profile.status_before_suspend or ESIMStatus.ACTIVE
+    profile.status_before_suspend = None
     await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_UNSUSPEND", profile)
     await db.commit()
     return {"status": "success"}

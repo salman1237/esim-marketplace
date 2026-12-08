@@ -291,3 +291,124 @@ async def test_a_used_up_esim_keeps_its_real_validity_window(client, db_session)
     data = esim_telemetry_svc.serialize(row, profile, product, order)
     assert data["status"]["label"] == "Data used up"
     assert Decimal(data["usage"]["remaining_mb"]) == 0
+
+
+# --- eSIM Access status persisted on the profile ------------------------
+# An eSIM cancelled/revoked/suspended/expired in the eSIM Access console
+# used to change only the telemetry row, so My eSIMs kept saying RELEASED.
+
+from app.models.order import ESIMStatus  # noqa: E402
+
+
+async def _sync(db_session, profile, order, product, esim_status, smdp_status="ENABLED"):
+    # Each call stands for a separate, later refresh: clear the forced-
+    # refresh cooldown so it really re-fetches.
+    from sqlalchemy import update
+    from app.models.esim_telemetry import ESIMTelemetry
+    await db_session.execute(update(ESIMTelemetry).where(ESIMTelemetry.esim_profile_id == profile.id)
+                             .values(last_forced_at=None))
+    await db_session.commit()
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, esim_status, smdp_status)]}),
+    ):
+        await esim_telemetry_svc.get_telemetry(db_session, profile, product, order, force=True)
+    await db_session.refresh(profile)
+
+
+async def _released(client, db_session, status=ESIMStatus.RELEASED):
+    profile, order, product = await _esimaccess_profile(client, db_session)
+    profile.status = status
+    await db_session.commit()
+    return profile, order, product
+
+
+@pytest.mark.parametrize("esim_status,expected", [
+    ("CANCEL", ESIMStatus.CANCELLED),
+    ("REVOKED", ESIMStatus.REVOKED),
+    ("SUSPENDED", ESIMStatus.SUSPENDED),
+    ("USED_EXPIRED", ESIMStatus.EXPIRED),
+    ("UNUSED_EXPIRED", ESIMStatus.EXPIRED),
+])
+async def test_supplier_status_is_persisted_on_the_profile(client, db_session, esim_status, expected):
+    profile, order, product = await _released(client, db_session)
+    await _sync(db_session, profile, order, product, esim_status, "RELEASED")
+    assert profile.status == expected
+
+
+async def test_my_esims_shows_a_console_cancel(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    owner = await register_and_login(client, "consolecancel")
+    order.buyer_id = owner["user_id"]
+    profile.beneficiary_id = owner["user_id"]
+    await db_session.commit()
+
+    await _sync(db_session, profile, order, product, "CANCEL", "RELEASED")
+
+    mine = (await client.get("/api/v1/orders/my-esims", headers=owner["headers"])).json()
+    assert [m["status"] for m in mine if m["id"] == profile.id] == ["CANCELLED"]
+
+
+@pytest.mark.parametrize("before,back_with", [
+    (ESIMStatus.ACTIVE, "IN_USE"),
+    (ESIMStatus.RELEASED, "GOT_RESOURCE"),
+    (ESIMStatus.RELEASED, "IN_USE"),  # restores what it was, not the new state's meaning
+])
+async def test_unsuspend_restores_the_prior_status(client, db_session, before, back_with):
+    profile, order, product = await _released(client, db_session, status=before)
+    await _sync(db_session, profile, order, product, "SUSPENDED")
+    assert profile.status == ESIMStatus.SUSPENDED
+    assert profile.status_before_suspend == before
+
+    await _sync(db_session, profile, order, product, back_with)
+    assert profile.status == before
+    assert profile.status_before_suspend is None
+
+
+@pytest.mark.parametrize("back_with,expected", [("IN_USE", ESIMStatus.ACTIVE), ("GOT_RESOURCE", ESIMStatus.RELEASED)])
+async def test_a_suspend_with_no_saved_prior_falls_back_to_the_new_state(client, db_session, back_with, expected):
+    """Suspended before status_before_suspend existed (or set by hand)."""
+    profile, order, product = await _released(client, db_session, status=ESIMStatus.SUSPENDED)
+    assert profile.status_before_suspend is None
+    await _sync(db_session, profile, order, product, back_with)
+    assert profile.status == expected
+
+
+@pytest.mark.parametrize("final", [ESIMStatus.CANCELLED, ESIMStatus.REVOKED, ESIMStatus.EXPIRED])
+async def test_a_final_status_is_never_brought_back(client, db_session, final):
+    profile, order, product = await _released(client, db_session, status=final)
+    await _sync(db_session, profile, order, product, "IN_USE")
+    assert profile.status == final
+
+
+@pytest.mark.parametrize("esim_status", ["USED_UP", "GOT_RESOURCE", "IN_USE", "SOMETHING_NEW"])
+async def test_other_statuses_leave_a_live_profile_alone(client, db_session, esim_status):
+    profile, order, product = await _released(client, db_session)
+    await _sync(db_session, profile, order, product, esim_status)
+    assert profile.status == ESIMStatus.RELEASED
+
+
+async def test_a_supplier_failure_leaves_the_status_alone(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    with patch.object(esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+                      AsyncMock(side_effect=ESIMAccessError("timeout"))):
+        await esim_telemetry_svc.get_telemetry(db_session, profile, product, order, force=True)
+    await db_session.refresh(profile)
+    assert profile.status == ESIMStatus.RELEASED
+
+
+async def test_the_esim_status_webhook_persists_a_console_cancel(client, db_session):
+    """The real trigger: eSIM Access posts ESIM_STATUS after a console cancel;
+    the status still comes from the re-fetch, never the payload."""
+    profile, order, product = await _released(client, db_session)
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, "CANCEL", "RELEASED")]}),
+    ):
+        res = await client.post(
+            "/api/v1/webhooks/esimaccess",
+            json={"notifyType": "ESIM_STATUS", "content": {"iccid": profile.iccid, "esimStatus": "CANCEL"}},
+        )
+    assert res.status_code == 200, res.text
+    await db_session.refresh(profile)
+    assert profile.status == ESIMStatus.CANCELLED

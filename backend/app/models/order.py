@@ -84,11 +84,11 @@ class ESIMStatus(str, enum.Enum):
     INSTALLED = "INSTALLED"
     ACTIVE = "ACTIVE"
     EXPIRED = "EXPIRED"
-    # Set by the admin lifecycle actions in admin.py (eSIM Access only -
-    # esim/suspend, esim/unsuspend, esim/revoke, esim/cancel). Distinct
-    # from the live install/usage state ESIMTelemetry tracks: these are
-    # irreversible-or-deliberate staff actions, not something the carrier
-    # reports on its own.
+    # eSIM Access only. Set by the admin lifecycle actions in admin.py
+    # (esim/suspend, esim/unsuspend, esim/revoke, esim/cancel), and by
+    # telemetry (webhook or refresh) when eSIM Access itself reports the
+    # eSIM cancelled/revoked/suspended/expired - e.g. after an action in
+    # the eSIM Access console (esim_telemetry_svc.sync_profile_status).
     SUSPENDED = "SUSPENDED"
     REVOKED = "REVOKED"
     CANCELLED = "CANCELLED"
@@ -107,6 +107,10 @@ class ESIMProfile(Base):
     matching_id = Column(String(100), nullable=True)
     supplier_reference = Column(String(100), nullable=True)
     status = Column(Enum(ESIMStatus), default=ESIMStatus.ALLOCATED, nullable=False)
+    # What the profile was before it became SUSPENDED (by an admin, or seen
+    # in eSIM Access's own status - e.g. suspended from their console), so
+    # un-suspending restores it instead of guessing. NULL when not suspended.
+    status_before_suspend = Column(Enum(ESIMStatus), nullable=True)
     is_mock_fallback = Column(Boolean, default=False)
     # Public tracking link, sent in the delivery email. 128 bits of entropy,
     # deliberately NOT the profile id: VivaPe's own status page is keyed on a

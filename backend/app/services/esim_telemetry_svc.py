@@ -29,7 +29,7 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.catalog import Product
 from app.models.esim_telemetry import ESIMTelemetry
-from app.models.order import ESIMProfile, Order
+from app.models.order import ESIMProfile, ESIMStatus, Order
 from app.services import day_pass_svc
 from app.services.esimaccess_adapter import ESIMAccessAdapter
 from app.services.vivape_adapter import VivaPeAdapter
@@ -366,9 +366,59 @@ async def get_telemetry(
         if merged["expires_at"]:
             profile.expires_at = merged["expires_at"]
 
+    if product.supplier_reference == "esimaccess":
+        before = profile.status
+        if sync_profile_status(profile, merged["status_text"]):
+            logger.info(
+                "esim_profile_status_synced_from_supplier", esim_profile_id=profile.id,
+                esim_status=merged["status_text"], before=before.value, after=profile.status.value,
+            )
+
     await db.commit()
     await db.refresh(row)
     return row
+
+
+# eSIM Access esimStatus -> the profile's own status. An eSIM cancelled,
+# revoked, suspended or expired in the eSIM Access console (or by eSIM
+# Access itself) only ever reached the telemetry row, so My eSIMs kept
+# saying RELEASED; only the admin endpoints set profile.status before.
+_ESIMACCESS_PROFILE_STATUS = {
+    "CANCEL": ESIMStatus.CANCELLED,
+    "REVOKED": ESIMStatus.REVOKED,
+    "SUSPENDED": ESIMStatus.SUSPENDED,
+    "USED_EXPIRED": ESIMStatus.EXPIRED,
+    "UNUSED_EXPIRED": ESIMStatus.EXPIRED,
+}
+# Back in service: a SUSPENDED profile goes back to what it was before.
+_ESIMACCESS_IN_SERVICE = {"IN_USE": ESIMStatus.ACTIVE, "GOT_RESOURCE": ESIMStatus.RELEASED}
+
+
+def sync_profile_status(profile: ESIMProfile, esim_status: Optional[str]) -> bool:
+    """Persist what eSIM Access reports onto profile.status. Returns True
+    if it changed. eSIM Access is the source of truth for these: they are
+    states of the eSIM itself, whoever caused them.
+
+    Only SUSPENDED is ever undone, and only by IN_USE/GOT_RESOURCE: it
+    goes back to the status saved when it was suspended, or, for a profile
+    suspended before that was saved, the plain meaning of the new state
+    (IN_USE -> ACTIVE, GOT_RESOURCE -> RELEASED). Cancelled, revoked and
+    expired are final: an older or lagging "in service" answer never
+    brings them back. Anything else (USED_UP, unknown values, no answer)
+    leaves the status alone."""
+    target = _ESIMACCESS_PROFILE_STATUS.get(esim_status or "")
+    if target is not None:
+        if profile.status == target:
+            return False
+        if target == ESIMStatus.SUSPENDED:
+            profile.status_before_suspend = profile.status
+        profile.status = target
+        return True
+    if esim_status in _ESIMACCESS_IN_SERVICE and profile.status == ESIMStatus.SUSPENDED:
+        profile.status = profile.status_before_suspend or _ESIMACCESS_IN_SERVICE[esim_status]
+        profile.status_before_suspend = None
+        return True
+    return False
 
 
 async def refresh_by_iccid_or_order_no(

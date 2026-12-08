@@ -12,7 +12,17 @@ import { waitForOrder } from "@/lib/waitForOrder";
 import { formatDate } from "@/lib/datetime";
 import EsimQr from "@/components/EsimQr";
 
+// Statuses where the eSIM can't be installed or used (set by staff or
+// reported by the supplier, e.g. cancelled in the eSIM Access console).
+const INACTIVE_STATUS: Record<string, { label: string; note: string }> = {
+  CANCELLED: { label: "Cancelled", note: "This eSIM was cancelled and can no longer be installed or used." },
+  REVOKED: { label: "Revoked", note: "This eSIM was revoked and can no longer be used." },
+  EXPIRED: { label: "Expired", note: "This eSIM's plan has expired." },
+  SUSPENDED: { label: "Suspended", note: "This eSIM is suspended for now. Contact support if you need help." },
+};
+
 function EsimCard({ item }: { item: any }) {
+  const inactive = INACTIVE_STATUS[item.status as string];
   const { t } = useAppSettings();
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -52,6 +62,10 @@ function EsimCard({ item }: { item: any }) {
           <span className="text-xs px-2.5 py-1 rounded-full font-bold bg-amber-50 text-amber-700 border border-amber-200 flex items-center gap-1">
             <Clock className="w-3 h-3" /> Activation Pending
           </span>
+        ) : inactive ? (
+          <span className="text-xs px-2.5 py-1 rounded-full font-bold bg-gray-100 text-slate-600 border border-gray-200">
+            {inactive.label}
+          </span>
         ) : (
           <span className="text-xs px-2.5 py-1 rounded-full font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
             {item.status}
@@ -79,6 +93,11 @@ function EsimCard({ item }: { item: any }) {
         <ChevronRight className="w-4 h-4 text-brand-600 shrink-0 group-hover:translate-x-0.5 transition-transform" />
       </a>
 
+      {inactive ? (
+        <p className="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-6 text-center text-sm text-slate-600">
+          {inactive.note}
+        </p>
+      ) : (
       <AnimatePresence mode="wait">
         {!revealed ? (
           <motion.button
@@ -203,6 +222,7 @@ function EsimCard({ item }: { item: any }) {
           </motion.div>
         )}
       </AnimatePresence>
+      )}
     </div>
   );
 }
