@@ -280,8 +280,12 @@
       "id": "FR-M04",
       "behavior": "Public GET /support/faq: active FaqArticle list with ?q= and ?tag=",
       "verification": "cd backend && python -m pytest tests/test_support_faq_public.py",
-      "state": "not_started",
-      "evidence": null
+      "state": "passing",
+      "evidence": {
+        "commit": "ddb8692",
+        "beta_check": "GET https://beta.triptel.co/api/v1/support/faq -> 200 [] ; ?q=zzzz -> 200 [] ; ?tag=activation -> 200 [] (beta has no FAQ articles yet; the empty list is the real answer)",
+        "notes": "8/8 (tests/test_support_faq_public.py + test_faq_articles.py): empty -> [], active-only + title order + no auth, q over title/body/tag, exact tag (data != data-roaming), /admin/faq unchanged. Revert check: dropped the is_active filter -> 3 tests failed, restored byte-identical (cmp). Support/chat suites 89 passed, 1 known conftest-caused failure. Flutter: API.md documented, FR-R23 unblocked (triptel-flutter df5f3de)."
+      }
     },
     {
       "id": "FR-M03",

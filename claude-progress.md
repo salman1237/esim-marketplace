@@ -41,8 +41,17 @@ Session log. Read first at session start, update last at session end.
   `conftest.py` per-test isolation (one connection + SAVEPOINTs, invisible
   to code that opens its own `AsyncSessionLocal()`, e.g. background order
   processing), not from committed code. The user's files were not
-  touched. **Next step:** the user decides how to proceed before FR-M04
-  starts.
+  touched. **User's decision:** per feature, run its own tests + the
+  support/chat suites here; run the full suite in a clean copy once after
+  all four (DECISIONS.md 2026-12-08; a per-feature clean-copy run took
+  ~2h).
+- **FR-M04 passing (2026-12-08), `ddb8692`.** `GET /support/faq`, public:
+  active articles, ordered by title, `?q=` / exact `?tag=`. Beta: `200 []`
+  for all three queries (no FAQ articles on beta yet, so the empty list is
+  the real answer). Revert check done. Flutter: `docs/API.md` documented,
+  FR-R23 unblocked (`df5f3de`). Gotcha: the Flutter feature_list is
+  hand-formatted - edit an item's lines, never json.dump the whole file.
+- **Next step:** FR-M03 (KYC `document_type`).
 
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta
