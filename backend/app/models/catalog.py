@@ -19,6 +19,10 @@ class Country(Base):
     name_en = Column(String(100), nullable=False)
     name_bn = Column(String(100), nullable=True)
     flag_url = Column(String(255), nullable=True)
+    # FR-M01: a destination photo for the app's header, set by an admin.
+    # Null means "no photo" (the app shows its plain header) - never
+    # derived, scraped or generated (real-data rule).
+    image_url = Column(String(500), nullable=True)
     region = Column(String(50), nullable=True)
     is_popular = Column(Boolean, default=False)
     # Where this destination sits in the home page's "Popular Destinations"

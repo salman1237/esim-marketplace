@@ -69,7 +69,7 @@ from app.services.checkout_svc import provision_esim
 from app.services.email_svc import EmailService
 
 
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Optional
 from app.core.logging import get_logger
 
@@ -1833,10 +1833,55 @@ async def list_admin_countries(search: Optional[str] = None, db: AsyncSession = 
     return {
         "countries": [
             {"id": c.id, "iso2": c.iso2, "name_en": c.name_en, "flag_url": c.flag_url,
+             "image_url": c.image_url,
              "is_popular": c.is_popular, "popular_order": c.popular_order}
             for c in countries
         ]
     }
+
+
+class CountryImageRequest(BaseModel):
+    # FR-M01. null or "" clears it. https only: the storefront and the app
+    # are served over https, so an http image would be blocked or insecure.
+    image_url: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("image_url")
+    @classmethod
+    def _https_or_empty(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip()
+        if not v:
+            return None
+        if not v.lower().startswith("https://") or " " in v:
+            raise ValueError("Use a full https:// image URL, or leave it empty to remove the photo")
+        return v
+
+
+@router.put("/countries/{country_id}/image", dependencies=[Depends(require_admin)])
+async def update_country_image(
+    country_id: int,
+    req: CountryImageRequest,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """FR-M01: set or clear a destination's photo (Country.image_url). Same
+    gate as editing a product (PUT /catalog/{id}): storefront content, not
+    a platform-wide setting."""
+    country = (await db.execute(select(Country).where(Country.id == country_id))).scalar_one_or_none()
+    if not country:
+        raise HTTPException(status_code=404, detail="Country not found")
+    before = country.image_url
+    country.image_url = req.image_url
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="UPDATE_COUNTRY_IMAGE",
+        before_state={"country_id": country.id, "image_url": before},
+        after_state={"country_id": country.id, "image_url": country.image_url},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent")
+    )
+    await db.commit()
+    return {"id": country.id, "name_en": country.name_en, "image_url": country.image_url}
 
 
 class PopularDestinationEntry(BaseModel):

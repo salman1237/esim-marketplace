@@ -1,6 +1,21 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — FR-M01 country image: an https URL set per destination, no upload
+- `Country.image_url` (nullable, 500 chars). No backfill: there's no source
+  of destination photos, and null is the honest "no photo".
+- **Set by URL only.** Upload storage does exist (`UPLOADS_DIR`, used for
+  branding), so an upload was allowed, but it isn't needed to unblock the
+  app and adds a file-handling surface; a pasted URL does the job.
+  **Revisit if** admins have no place to host photos.
+- **https only** (422 otherwise): the storefront and the app are https, so
+  an http image would be blocked or insecure. `null`/`""`/omitted clears it.
+- New `PUT /admin/countries/{id}/image`, gated like product edits
+  (`require_admin`, not super-admin) and audit-logged. There was no
+  per-country editor before - only the Popular Destinations panel - so the
+  admin page gets a separate "Destination photos" card next to it rather
+  than more controls inside the reorder list.
+
 ## 2026-12-08 — FR-M03 KYC document type: enum on the submission, web form unchanged
 - `KYCSubmission.document_type` is a Postgres enum (`kycdocumenttype`),
   server default `NID`: existing rows become NID in the migration itself,

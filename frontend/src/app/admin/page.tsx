@@ -9,6 +9,7 @@ import PricingCard from "@/components/admin/PricingCard";
 import SupplierVisibilityCard from "@/components/admin/SupplierVisibilityCard";
 import EsimAccessAccountCard from "@/components/admin/EsimAccessAccountCard";
 import PopularDestinationsCard from "@/components/admin/PopularDestinationsCard";
+import DestinationImageCard from "@/components/admin/DestinationImageCard";
 import UnusedEsimsReport from "@/components/admin/UnusedEsimsReport";
 import EsimQuickTrack from "@/components/admin/EsimQuickTrack";
 import WalletReport from "@/components/admin/WalletReport";
@@ -1251,6 +1252,7 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
           <SupplierVisibilityCard isSuperAdmin={isSuperAdmin} />
           <EsimAccessAccountCard />
           <PopularDestinationsCard isSuperAdmin={isSuperAdmin} />
+          <DestinationImageCard />
         </div>
       )}
       {activeTab === "catalog" && (

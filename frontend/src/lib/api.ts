@@ -390,6 +390,9 @@ export const api = {
     fetchApi("/api/v1/admin/reports/test-identifiers", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ identifiers }) }),
   getAdminCountries: (token: string, search?: string) =>
     fetchApi(`/api/v1/admin/countries${search ? `?search=${encodeURIComponent(search)}` : ""}`, { headers: { Authorization: `Bearer ${token}` } }),
+  // FR-M01: null or "" clears the destination photo.
+  updateCountryImage: (token: string, countryId: number, imageUrl: string | null) =>
+    fetchApi(`/api/v1/admin/countries/${countryId}/image`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ image_url: imageUrl }) }),
   updatePopularDestinations: (token: string, countries: { id: number; is_popular: boolean; popular_order: number }[]) =>
     fetchApi("/api/v1/admin/countries/popular", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ countries }) }),
   getSupplierAccount: (token: string, refresh = false) => fetchApi(`/api/v1/admin/supplier/account${refresh ? "?refresh=true" : ""}`, { headers: { Authorization: `Bearer ${token}` } }),

@@ -10,6 +10,8 @@ class CountryResponse(BaseModel):
     name_en: str
     name_bn: Optional[str] = None
     flag_url: Optional[str] = None
+    # FR-M01: admin-set destination photo; null = no photo.
+    image_url: Optional[str] = None
     region: Optional[str] = None
     is_popular: bool
     popular_order: int = 0
