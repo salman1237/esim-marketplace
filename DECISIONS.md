@@ -1,6 +1,26 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — eSIM Access status: read smdpStatus too; "Onboard" = installed, plan not started
+- **Bug (user report):** eSIM Access's own app showed "Onboard" for an
+  installed eSIM; Triptel said "Not installed yet". Only `esimStatus ==
+  IN_USE` counted as installed, and `smdpStatus` was ignored.
+- **Source:** eSIM Access's help article "What does each eSIM status mean"
+  (2026-01-09): the two statuses are independent. esimStatus = the data
+  plan, smdpStatus = the profile on the phone. "Onboard" = newly
+  installed, no data used yet. The exact API strings come from 300+ real
+  `esim/query` responses logged on beta, not from guesses.
+- **Rules:** installed = smdpStatus INSTALLATION/ENABLED/DISABLED (or a
+  started plan not DELETED). The validity window (activateTime/expiredTime)
+  counts only once the plan has started: IN_USE, USED_UP, USED_EXPIRED.
+  An Onboard eSIM is installed but its clock hasn't started, so no
+  expiry is shown yet. Before, USED_UP/USED_EXPIRED eSIMs lost their dates.
+- **Labels** use eSIM Access's terms (Onboard, In use, Data used up,
+  Expired, Cancelled, Suspended, Revoked). Raw values are kept
+  (`esim_telemetry.status_text` + new `smdp_status`) and shown to staff.
+  Never-seen values (UNUSED_EXPIRED, SUSPENDED) are mapped per the article.
+  Unknown ones fall back to the raw text. VivaPe is unchanged.
+
 ## 2026-12-08 — FR-M02 Day Pass for any days: one pricing function, daily terms stored, order keeps what was bought
 - **One pricing function.** `catalog_parsing.day_pass_variant` prices a Day
   Pass for N days (confirmed eSIM Access bands × the admin selling profit).

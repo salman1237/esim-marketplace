@@ -200,3 +200,94 @@ async def test_a_supplier_failure_keeps_the_previous_snapshot_and_records_the_er
 
     assert row is not None
     assert "timeout" in row.fetch_error
+
+
+# --- "Onboard": installed on a phone, no data used yet -------------------
+# Every (esimStatus, smdpStatus) pair below was seen in real esim/query
+# responses logged on beta (2026-12-08). eSIM Access's own console shows
+# GOT_RESOURCE + an on-phone smdpStatus as "Onboard"; Triptel used to show
+# it as "Not installed yet" because only esimStatus was read.
+
+def _entry(iccid, esim_status, smdp_status, used=0):
+    return {
+        "iccid": iccid, "esimStatus": esim_status, "smdpStatus": smdp_status,
+        "totalVolume": 1024 * 1024 * 1024, "orderUsage": used, "totalDuration": 7, "durationUnit": "DAY",
+        "activateTime": "2026-11-13T06:00:00+00:00" if esim_status in ("IN_USE", "USED_UP", "USED_EXPIRED") else None,
+        "expiredTime": "2026-11-20T06:00:00+00:00",
+    }
+
+
+@pytest.mark.parametrize("esim_status,smdp_status,installed,activated,label", [
+    ("GOT_RESOURCE", "RELEASED", False, False, "Not installed yet"),
+    ("GOT_RESOURCE", "DOWNLOAD", False, False, "Not installed yet"),
+    ("GOT_RESOURCE", "INSTALLATION", True, False, "Onboard"),
+    ("GOT_RESOURCE", "ENABLED", True, False, "Onboard"),
+    ("GOT_RESOURCE", "DISABLED", True, False, "Onboard"),
+    ("IN_USE", "ENABLED", True, True, "In use"),
+    ("IN_USE", "DOWNLOAD", True, True, "In use"),
+    ("IN_USE", "DISABLED", True, True, "In use"),
+    ("USED_UP", "ENABLED", True, True, "Data used up"),
+    ("USED_UP", "DISABLED", True, True, "Data used up"),
+    ("USED_EXPIRED", "ENABLED", True, True, "Expired"),
+    ("USED_EXPIRED", "DISABLED", True, True, "Expired"),
+    ("CANCEL", "RELEASED", False, False, "Cancelled"),
+    ("CANCEL", "DOWNLOAD", False, False, "Cancelled"),
+    ("REVOKED", "DELETED", False, False, "Revoked"),
+    ("REVOKED", "ENABLED", True, False, "Revoked"),
+])
+async def test_every_status_pair_seen_on_beta(client, db_session, esim_status, smdp_status, installed, activated, label):
+    profile, order, product = await _esimaccess_profile(client, db_session)
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, esim_status, smdp_status)]}),
+    ):
+        row = await esim_telemetry_svc.get_telemetry(db_session, profile, product, order)
+
+    assert row.status_text == esim_status
+    assert row.smdp_status == smdp_status
+    data = esim_telemetry_svc.serialize(row, profile, product, order)
+    assert data["status"]["is_installed"] is installed
+    assert data["status"]["is_activated"] is activated
+    assert data["status"]["label"] == label
+    assert data["status"]["supplier_status"] == esim_status
+    assert data["status"]["supplier_smdp_status"] == smdp_status
+
+
+async def test_onboard_is_installed_but_the_validity_clock_has_not_started(client, db_session):
+    """Installed, no data used: the page must say it's on the phone, and must
+    not start the validity window - eSIM Access's plan starts on first use."""
+    profile, order, product = await _esimaccess_profile(client, db_session)
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, "GOT_RESOURCE", "ENABLED")]}),
+    ):
+        row = await esim_telemetry_svc.get_telemetry(db_session, profile, product, order)
+
+    assert row.is_installed is True
+    assert row.status_code == 0
+    assert row.expires_at is None and row.activated_at is None
+    await db_session.refresh(profile)
+    assert profile.activated_at is None and profile.expires_at is None
+
+    data = esim_telemetry_svc.serialize(row, profile, product, order)
+    assert data["status"]["label"] == "Onboard"
+    assert data["validity"]["expires_at"] is None
+    assert data["validity"]["note"].startswith("Installed. Validity starts when it first connects")
+
+
+async def test_a_used_up_esim_keeps_its_real_validity_window(client, db_session):
+    """USED_UP used to count as "not installed", which hid the dates of an
+    eSIM the customer had actually used."""
+    profile, order, product = await _esimaccess_profile(client, db_session)
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, "USED_UP", "ENABLED", used=1024 * 1024 * 1024)]}),
+    ):
+        row = await esim_telemetry_svc.get_telemetry(db_session, profile, product, order)
+
+    await db_session.refresh(profile)
+    assert profile.activated_at == datetime(2026, 11, 13, 6, 0, tzinfo=timezone.utc)
+    assert profile.expires_at == datetime(2026, 11, 20, 6, 0, tzinfo=timezone.utc)
+    data = esim_telemetry_svc.serialize(row, profile, product, order)
+    assert data["status"]["label"] == "Data used up"
+    assert Decimal(data["usage"]["remaining_mb"]) == 0

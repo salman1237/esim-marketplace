@@ -44,6 +44,11 @@ class ESIMTelemetry(Base):
     # given rather than mapped through a guessed lookup table.
     status_code = Column(Integer, nullable=True)
     status_text = Column(String(60), nullable=True)
+    # eSIM Access only: smdpStatus, whether the profile is on a phone
+    # (INSTALLATION/ENABLED/DISABLED) - independent of status_text, which
+    # holds its esimStatus (the data plan). Together they make the
+    # "Onboard" state (installed, no data used yet). NULL for VivaPe.
+    smdp_status = Column(String(30), nullable=True)
 
     is_installed = Column(Boolean, default=False, nullable=False)
     device_model = Column(String(120), nullable=True)

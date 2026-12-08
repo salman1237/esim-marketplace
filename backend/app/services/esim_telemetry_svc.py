@@ -127,6 +127,7 @@ def _merge(usage: dict | None, device: dict | None) -> dict:
         "data_used_mb": _as_decimal(usage.get("total_mb")),
         "status_code": usage.get("esim_status_code") if isinstance(usage.get("esim_status_code"), int) else None,
         "status_text": (usage.get("esim_status_text") or None),
+        "smdp_status": None,  # an eSIM Access concept; VivaPe has no equivalent
         "is_installed": bool(device.get("is_installed")),
         "device_model": device.get("device_model") or None,
         "eid": device.get("eid") or None,
@@ -140,6 +141,53 @@ def _merge(usage: dict | None, device: dict | None) -> dict:
         "total_volume_bytes": None,
         "total_duration_days": None,
     }
+
+
+# eSIM Access status values. Every one marked (live) was seen in real
+# esim/query responses logged on beta (supplier_transaction_logs,
+# 2026-12-08); the rest are named in eSIM Access's help article "What does
+# each eSIM status mean" but haven't been seen here yet.
+#
+# esimStatus - the data plan:
+#   GOT_RESOURCE (live)  New, or Onboard if smdpStatus says it's on a phone
+#   IN_USE (live)        In use: the plan is running
+#   USED_UP (live)       all data used
+#   USED_EXPIRED (live)  expired after being used
+#   UNUSED_EXPIRED       expired without ever being used
+#   CANCEL (live)        cancelled and refunded
+#   SUSPENDED            stopped for now
+#   REVOKED (live)       closed by eSIM Access, no refund
+# smdpStatus - the profile on the phone:
+#   RELEASED (live)      ready to download, not installed
+#   DOWNLOAD (live)      being downloaded
+#   INSTALLATION (live)  installed
+#   ENABLED (live)       installed and switched on
+#   DISABLED (live)      installed but switched off
+#   DELETED (live)       removed from the phone
+ESIMACCESS_ON_DEVICE = frozenset({"INSTALLATION", "ENABLED", "DISABLED"})
+# The plan has started (first network use), so activateTime/expiredTime
+# describe a real validity window.
+ESIMACCESS_PLAN_STARTED = frozenset({"IN_USE", "USED_UP", "USED_EXPIRED"})
+_ESIMACCESS_LABELS = {
+    "IN_USE": "In use",
+    "USED_UP": "Data used up",
+    "USED_EXPIRED": "Expired",
+    "UNUSED_EXPIRED": "Expired",
+    "CANCEL": "Cancelled",
+    "SUSPENDED": "Suspended",
+    "REVOKED": "Revoked",
+}
+
+
+def esimaccess_label(esim_status: Optional[str], smdp_status: Optional[str]) -> Optional[str]:
+    """The customer-facing name, using eSIM Access's own console terms."""
+    if esim_status == "GOT_RESOURCE":
+        if smdp_status in ESIMACCESS_ON_DEVICE:
+            return "Onboard"
+        if smdp_status == "DELETED":
+            return "Removed from phone"
+        return "Not installed yet"
+    return _ESIMACCESS_LABELS.get(esim_status or "")
 
 
 def _merge_esimaccess(entry: dict | None) -> dict:
@@ -167,18 +215,20 @@ def _merge_esimaccess(entry: dict | None) -> dict:
     used_bytes = _as_int(order_usage) if order_usage is not None else 0
 
     esim_status = entry.get("esimStatus") or None
-    # Only "IN_USE" is a confirmed-live signal (reference doc §5's
-    # ESIM_STATUS webhook example, and this project's own real eSIM) that
-    # the eSIM is genuinely installed and active. Any other or unknown
-    # esimStatus value is NOT assumed to mean installed - the same
-    # "confirmed, not guessed" discipline every other eSIM Access field
-    # in this project follows. This means a customer's status briefly
-    # shows "Not installed yet" for esimStatus values this project hasn't
-    # seen live yet, which is the safe direction to be wrong in - never
-    # the reverse.
-    is_installed = esim_status == "IN_USE"
+    smdp_status = entry.get("smdpStatus") or None
+    # eSIM Access reports two independent states (their help article "What
+    # does each eSIM status mean", 2026-01-09): esimStatus is the data plan
+    # (has it started?), smdpStatus is the profile on the phone (is it
+    # there?). Reading only esimStatus showed "Not installed yet" for an
+    # eSIM sitting installed on a phone with no data used yet - what eSIM
+    # Access's own console calls "Onboard" (GOT_RESOURCE + INSTALLATION/
+    # ENABLED/DISABLED: 31 such responses logged on beta by 2026-12-08).
+    is_activated = esim_status in ESIMACCESS_PLAN_STARTED
+    is_installed = smdp_status in ESIMACCESS_ON_DEVICE or (is_activated and smdp_status != "DELETED")
 
-    expires_at = _parse_ts(entry.get("expiredTime")) if is_installed else None
+    # The validity clock runs from first network use (activateTime), not
+    # from install: an Onboard eSIM has no real window yet.
+    expires_at = _parse_ts(entry.get("expiredTime")) if is_activated else None
     # activateTime is a real, confirmed-live field - not derived by
     # walking totalDuration back from expiredTime as an earlier version
     # of this function did before a real account's own esim/query
@@ -187,13 +237,16 @@ def _merge_esimaccess(entry: dict | None) -> dict:
     # connection) is the one that matches this project's "validity
     # starts on first use, not on install" rule already established for
     # VivaPe.
-    activated_at = _parse_ts(entry.get("activateTime")) if is_installed else None
+    activated_at = _parse_ts(entry.get("activateTime")) if is_activated else None
 
     return {
         "data_used_bytes": used_bytes,
         "data_used_mb": _as_decimal(Decimal(used_bytes) / Decimal(1024 * 1024)) if used_bytes else Decimal("0"),
-        "status_code": 1 if is_installed else 0,
+        # For eSIM Access, status_code means "the plan has started" - the
+        # validity window is real - and nothing else (see _activated).
+        "status_code": 1 if is_activated else 0,
         "status_text": esim_status,
+        "smdp_status": smdp_status,
         "is_installed": is_installed,
         "device_model": None,
         "eid": entry.get("eid") or None,
@@ -217,11 +270,22 @@ def _merge_esimaccess(entry: dict | None) -> dict:
     }
 
 
-def _is_activated(merged: dict) -> bool:
-    """Only an installed profile has a real validity window. VivaPe reports a
-    long coupon window and status 0/"Unknown" for one nobody has installed,
-    so its end_date must not be mistaken for the plan's expiry."""
-    return bool(merged["is_installed"]) or bool(merged["status_code"])
+def _activated(is_installed, status_code, supplier: Optional[str]) -> bool:
+    """Whether the plan's validity window is real yet.
+
+    VivaPe: an installed profile is an active one. It reports a long coupon
+    window and status 0/"Unknown" for one nobody has installed, so its
+    end_date must not be mistaken for the plan's expiry.
+    eSIM Access: installed is not enough - an "Onboard" eSIM is on the phone
+    but its plan starts on first network use, so only status_code (set from
+    esimStatus) counts."""
+    if supplier == "esimaccess":
+        return bool(status_code)
+    return bool(is_installed) or bool(status_code)
+
+
+def _is_activated(merged: dict, supplier: Optional[str] = None) -> bool:
+    return _activated(merged["is_installed"], merged["status_code"], supplier)
 
 
 async def _fetch(db: AsyncSession, profile: ESIMProfile, product: Product, trx_id, refresh: bool) -> dict:
@@ -296,7 +360,7 @@ async def get_telemetry(
 
     # Promote the real validity window onto the profile once the customer has
     # actually installed it - that is the only point at which these are known.
-    if _is_activated(merged):
+    if _is_activated(merged, product.supplier_reference):
         if merged["activated_at"]:
             profile.activated_at = merged["activated_at"]
         if merged["expires_at"]:
@@ -363,9 +427,13 @@ def data_allowance_mb(product: Product, row: Optional[ESIMTelemetry] = None) -> 
 # Only 0 (never installed) and 1 (Active) have been observed from VivaPe. The
 # label is taken from their response; this only supplies wording for the case
 # where they send nothing at all.
-def status_label(row: Optional[ESIMTelemetry], profile: ESIMProfile) -> str:
+def status_label(row: Optional[ESIMTelemetry], profile: ESIMProfile, supplier: Optional[str] = None) -> str:
     if row is None:
         return "Not checked yet"
+    if supplier == "esimaccess":
+        label = esimaccess_label(row.status_text, row.smdp_status)
+        if label:
+            return label
     if row.is_installed or (row.status_code or 0) > 0:
         return row.status_text or "Active"
     return "Not installed yet"
@@ -408,7 +476,8 @@ def serialize(
     # presence of VivaPe's timestamps: for an uninstalled eSIM those describe
     # the long coupon window, and treating them as the plan's dates is exactly
     # the mistake this whole change exists to fix.
-    row_activated = bool(row and _row_activated(row))
+    row_activated = bool(row and _activated(row.is_installed, row.status_code, product.supplier_reference))
+    installed = bool(row.is_installed) if row else False
     activated = row_activated or bool(profile.activated_at)
     activated_at = profile.activated_at or (row.activated_at if row_activated else None)
     expires_at = profile.expires_at or (row.expires_at if row_activated else None)
@@ -437,11 +506,15 @@ def serialize(
         "supplier": product.supplier_reference,
         "esim_status": profile.status.value,
         "status": {
-            "label": status_label(row, profile),
+            "label": status_label(row, profile, product.supplier_reference),
             "code": row.status_code if row else None,
-            "is_installed": bool(row.is_installed) if row else False,
+            "is_installed": installed,
             "is_activated": activated,
             "device_model": row.device_model if row else None,
+            # The supplier's raw values (eSIM Access: esimStatus/smdpStatus),
+            # for support staff; customers get `label`.
+            "supplier_status": row.status_text if row else None,
+            "supplier_smdp_status": row.smdp_status if row else None,
         },
         "usage": {
             "used_mb": str(used_mb),
@@ -461,7 +534,11 @@ def serialize(
             # clock starts on install, not at purchase.
             "note": (
                 None if activated
-                else f"Validity starts when you install this eSIM — {validity_days} days from then."
+                else (
+                    f"Installed. Validity starts when it first connects to a mobile network — {validity_days} days from then."
+                    if installed
+                    else f"Validity starts when you install this eSIM — {validity_days} days from then."
+                )
             ),
         },
         "share_url": None if public else share_url(profile),
@@ -482,10 +559,6 @@ def _history(row: Optional[ESIMTelemetry], public: bool) -> list:
     # The EID identifies the customer's physical handset and tells them
     # nothing useful, so it doesn't travel on a link that can be forwarded.
     return [{k: v for k, v in e.items() if k != "eid"} for e in events if isinstance(e, dict)]
-
-
-def _row_activated(row: ESIMTelemetry) -> bool:
-    return bool(row.is_installed) or bool(row.status_code)
 
 
 def _format_data(mb: Optional[Decimal]) -> Optional[str]:

@@ -96,6 +96,11 @@ export default function EsimLiveStatus({ esimId }: { esimId: string }) {
         <div>
           <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Status</div>
           <div className={`font-bold ${active ? "text-emerald-600" : "text-slate-700"}`}>{data.status.label}</div>
+          {(data.status.supplier_status || data.status.supplier_smdp_status) && (
+            <div className="text-[10px] text-slate-400 font-mono" title="Supplier's raw status (plan / phone)">
+              {[data.status.supplier_status, data.status.supplier_smdp_status].filter(Boolean).join(" / ")}
+            </div>
+          )}
         </div>
         <div>
           <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold flex items-center gap-1">
@@ -119,7 +124,9 @@ export default function EsimLiveStatus({ esimId }: { esimId: string }) {
           <div className="text-slate-700">
             {data.validity.expires_at
               ? formatDate(data.validity.expires_at)
-              : `On install +${data.validity.days}d`}
+              : data.status.is_installed
+                ? `On first use +${data.validity.days}d`
+                : `On install +${data.validity.days}d`}
           </div>
         </div>
       </div>
