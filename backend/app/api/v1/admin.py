@@ -35,6 +35,7 @@ from app.models.referral import ReferralEvent, ReferralReward, ReferralRewardSta
 from app.models.agent import AgentProfile, AgentStatus
 from app.models.agent_bonus import AgentBonusRequest, AgentBonusStatus
 from app.models.faq import FaqArticle
+from app.models.esim_telemetry import ESIMTelemetry
 from datetime import date as Date, datetime, timedelta, timezone
 from app.core.seed_translations import EN_TRANSLATIONS, flatten
 from app.schemas.settings import (
@@ -67,7 +68,7 @@ from app.services.supplier_settings_svc import get_enabled_suppliers, serialize_
 from app.services.vivape_adapter import VivaPeAdapter
 from app.services.esimaccess_adapter import ESIMAccessAdapter, ESIMAccessError
 from app.services.currency_svc import CurrencyService
-from app.services.checkout_svc import provision_esim
+from app.services.checkout_svc import provision_esim, refund_cancelled_esim
 from app.services.email_svc import EmailService
 
 
@@ -1448,10 +1449,27 @@ async def admin_cancel_esim(
         await ESIMAccessAdapter.cancel_esim(db, iccid=profile.iccid)
     except ESIMAccessError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    was_cancelled = profile.status == ESIMStatus.CANCELLED
     profile.status = ESIMStatus.CANCELLED
     await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_CANCEL", profile)
+    # Same rule as a cancel seen from the eSIM Access console (owner,
+    # 2026-12-08): the customer is refunded only if the eSIM never reached
+    # a phone, judged from the last live-status snapshot.
+    refunded = False
+    if not was_cancelled:
+        snapshot = (await db.execute(
+            select(ESIMTelemetry).where(ESIMTelemetry.esim_profile_id == profile.id)
+        )).scalar_one_or_none()
+        installed = bool(snapshot and snapshot.is_installed)
+        if esim_telemetry_svc.never_installed(
+            profile, was_installed=installed, is_installed=installed,
+            smdp_status=snapshot.smdp_status if snapshot else None,
+        ):
+            order = await db.get(Order, profile.order_id)
+            if order is not None:
+                refunded = await refund_cancelled_esim(db, order, source="admin_cancel")
     await db.commit()
-    return {"status": "success"}
+    return {"status": "success", "customer_refunded": refunded}
 
 
 @router.post("/esims/{esim_id}/send-sms", dependencies=[Depends(require_admin)])

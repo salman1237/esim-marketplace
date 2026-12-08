@@ -25,9 +25,21 @@ Judgment calls, newest first. Each: what, why, revisit-if.
 - **Known limit, not changed:** forced refreshes (including webhooks) have
   a 45 s cooldown, so a second webhook within 45 s of the first is skipped.
   The next normal read after the 5 min TTL catches up.
-- **Asked the owner, not decided:** a console cancel refunds the
-  wholesale cost to our eSIM Access balance, not the customer's wallet.
-  Nothing here refunds the customer.
+- **Customer refund on cancel (owner's rule, same day): "refund only if
+  never installed".** A cancel refunds eSIM Access's wholesale cost to OUR
+  balance. Now, when a profile becomes CANCELLED (the console via
+  telemetry/webhook, or the Triptel admin cancel), the buyer gets back
+  what they paid. This happens only if the eSIM never reached a phone:
+  not on a phone now or at the last snapshot, not DELETED (it had been
+  installed), and no activated_at. It uses the same refund funnel as a
+  failed order: cash/reward-credit split, referral reward reversed,
+  ShurjoPay orders refunded to the wallet. It reuses the same ledger
+  idempotency keys, and only a COMPLETED order is refunded (it becomes
+  CANCELLED), so no order can be refunded twice by any path.
+- **Not reversed: merchant/agent commission** already paid on the order
+  (no reversal exists). The refund still happens; the audit entry
+  `ESIM_CANCELLED_REFUNDED` records `commission_entries_not_reversed`
+  and a warning is logged. **Revisit if** reseller orders get cancelled.
 
 ## 2026-12-08 — Day Pass order amount: try the published price, then days × daily, cheapest first
 - **What happened:** the first real custom-days order on beta

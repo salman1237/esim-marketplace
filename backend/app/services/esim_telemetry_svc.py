@@ -347,6 +347,8 @@ async def get_telemetry(
         await db.refresh(row)
         return row
 
+    # Before this fetch overwrites it: was the eSIM on a phone last time?
+    was_installed = bool(row is not None and row.is_installed)
     if row is None:
         row = ESIMTelemetry(esim_profile_id=profile.id)
         db.add(row)
@@ -373,6 +375,16 @@ async def get_telemetry(
                 "esim_profile_status_synced_from_supplier", esim_profile_id=profile.id,
                 esim_status=merged["status_text"], before=before.value, after=profile.status.value,
             )
+            if profile.status == ESIMStatus.CANCELLED and never_installed(
+                profile, was_installed=was_installed, is_installed=merged["is_installed"],
+                smdp_status=merged["smdp_status"],
+            ):
+                # Local import: checkout_svc is the refund funnel and imports
+                # far more than this module should load at import time.
+                from app.services.checkout_svc import refund_cancelled_esim
+                cancelled_order = order if order is not None else await db.get(Order, profile.order_id)
+                if cancelled_order is not None:
+                    await refund_cancelled_esim(db, cancelled_order, source="esimaccess_status")
 
     await db.commit()
     await db.refresh(row)
@@ -392,6 +404,14 @@ _ESIMACCESS_PROFILE_STATUS = {
 }
 # Back in service: a SUSPENDED profile goes back to what it was before.
 _ESIMACCESS_IN_SERVICE = {"IN_USE": ESIMStatus.ACTIVE, "GOT_RESOURCE": ESIMStatus.RELEASED}
+
+
+def never_installed(profile: ESIMProfile, *, was_installed: bool, is_installed: bool, smdp_status: Optional[str]) -> bool:
+    """The owner's refund rule for a cancelled eSIM (2026-12-08): refund
+    only one that never reached a phone. Any sign it did rules it out: on
+    a phone now or at the last snapshot, removed from one (DELETED), or a
+    plan that started (activated_at)."""
+    return not (was_installed or is_installed or smdp_status == "DELETED" or profile.activated_at)
 
 
 def sync_profile_status(profile: ESIMProfile, esim_status: Optional[str]) -> bool:

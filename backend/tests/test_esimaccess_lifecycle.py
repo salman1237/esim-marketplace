@@ -238,3 +238,42 @@ async def test_admin_suspend_then_unsuspend_restores_the_prior_status(client, db
         assert (await client.post(f"/api/v1/admin/esims/{profile.id}/unsuspend", headers=admin["headers"])).status_code == 200
     await db_session.refresh(profile)
     assert (profile.status, profile.status_before_suspend) == (ESIMStatus.RELEASED, None)
+
+
+async def _with_snapshot(db_session, profile, is_installed, smdp_status):
+    from app.models.esim_telemetry import ESIMTelemetry
+    db_session.add(ESIMTelemetry(esim_profile_id=profile.id, is_installed=is_installed,
+                                 status_text="GOT_RESOURCE", smdp_status=smdp_status))
+    await db_session.commit()
+
+
+async def test_admin_cancel_of_a_never_installed_esim_refunds_the_customer(client, db_session, promote_role):
+    from app.models.order import Order, OrderStatus
+    admin = await _admin(client, promote_role)
+    profile, order, _product = await _esimaccess_profile(client, db_session)
+    await _with_snapshot(db_session, profile, False, "RELEASED")
+
+    with patch.object(admin_module.ESIMAccessAdapter, "cancel_esim", AsyncMock(return_value={})):
+        res = await client.post(f"/api/v1/admin/esims/{profile.id}/cancel", headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    assert res.json()["customer_refunded"] is True
+    await db_session.refresh(order)
+    assert order.status == OrderStatus.CANCELLED
+
+    # A second cancel (or eSIM Access's own CANCEL arriving later) refunds nothing more.
+    with patch.object(admin_module.ESIMAccessAdapter, "cancel_esim", AsyncMock(return_value={})):
+        again = await client.post(f"/api/v1/admin/esims/{profile.id}/cancel", headers=admin["headers"])
+    assert again.json()["customer_refunded"] is False
+
+
+async def test_admin_cancel_of_an_installed_esim_does_not_refund(client, db_session, promote_role):
+    from app.models.order import OrderStatus
+    admin = await _admin(client, promote_role)
+    profile, order, _product = await _esimaccess_profile(client, db_session)
+    await _with_snapshot(db_session, profile, True, "ENABLED")
+
+    with patch.object(admin_module.ESIMAccessAdapter, "cancel_esim", AsyncMock(return_value={})):
+        res = await client.post(f"/api/v1/admin/esims/{profile.id}/cancel", headers=admin["headers"])
+    assert res.json()["customer_refunded"] is False
+    await db_session.refresh(order)
+    assert order.status == OrderStatus.COMPLETED

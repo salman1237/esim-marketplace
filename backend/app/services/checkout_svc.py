@@ -16,7 +16,7 @@ from app.models.merchant import MerchantProfile
 from app.models.order import Order, OrderStatus, ESIMProfile, ESIMStatus
 from app.models.catalog import Product
 from app.models.commission_tier import CommissionTier
-from app.models.wallet import Wallet, WalletType, LedgerRefType
+from app.models.wallet import Wallet, WalletLedgerEntry, WalletType, LedgerRefType
 from app.services.ledger_svc import LedgerService
 from app.services import agent_svc, referral_svc
 from app.services.vivape_adapter import VivaPeAdapter
@@ -577,7 +577,59 @@ async def provision_esim(db: AsyncSession, order: Order, product: Product, benef
 
 
 async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, actor_role: str) -> None:
-    """Marks `order` FAILED and refunds the full order amount — the same
+    """Marks `order` FAILED and refunds the full order amount (see _refund_order)."""
+    await _refund_order(
+        db, order, actor_id, actor_role, new_status=OrderStatus.FAILED,
+        cash_description=f"Refund: eSIM provisioning failed for order {order.order_no}",
+        reward_description=f"Refund to reward credit: order {order.order_no} failed",
+        action="ORDER_PROVISIONING_FAILED_REFUNDED",
+    )
+
+
+# Commission credits made when an order completes (distribute_commission).
+_COMMISSION_REF_TYPES = (LedgerRefType.COMMISSION_EARNED, LedgerRefType.AGENT_COMMISSION_EARNED)
+
+
+async def refund_cancelled_esim(db: AsyncSession, order: Order, *, source: str) -> bool:
+    """Refund the buyer when a never-installed eSIM is cancelled (owner's
+    rule, 2026-12-08): in the eSIM Access console, or by staff. eSIM Access
+    returns the wholesale cost to OUR balance; this returns what the
+    customer paid to theirs. The caller decides "never installed".
+
+    Only a COMPLETED order is refunded, and it becomes CANCELLED, so a
+    repeated cancel (webhook retries, a later refresh) does nothing. The
+    ledger credits also reuse the failed-order refund keys, so an order
+    can't be refunded twice by any path. Returns True if it refunded.
+
+    A merchant/agent commission already paid on the order is NOT reversed
+    (no reversal exists yet); it's logged and audited for staff to see.
+    A referral reward is reversed by the shared refund funnel."""
+    if order.status != OrderStatus.COMPLETED:
+        return False
+    commissions = (await db.execute(
+        select(func.count()).select_from(WalletLedgerEntry).where(
+            WalletLedgerEntry.reference_id == order.id,
+            WalletLedgerEntry.reference_type.in_(_COMMISSION_REF_TYPES),
+        )
+    )).scalar_one()
+    buyer = await db.get(User, order.buyer_id)
+    await _refund_order(
+        db, order, order.buyer_id, buyer.role.value if buyer else "SYSTEM", new_status=OrderStatus.CANCELLED,
+        cash_description=f"Refund: eSIM for order {order.order_no} was cancelled before it was installed",
+        reward_description=f"Refund to reward credit: eSIM for order {order.order_no} was cancelled",
+        action="ESIM_CANCELLED_REFUNDED",
+        extra={"source": source, "commission_entries_not_reversed": commissions},
+    )
+    if commissions:
+        logger.warning("esim_cancel_refund_commission_not_reversed", order_id=order.id, entries=commissions)
+    return True
+
+
+async def _refund_order(
+    db: AsyncSession, order: Order, actor_id: str, actor_role: str, *, new_status: OrderStatus,
+    cash_description: str, reward_description: str, action: str, extra: dict | None = None,
+) -> None:
+    """Sets `order` to `new_status` and refunds the full order amount — the same
     compensation regardless of whether the order was originally paid from the
     wallet (reverses the debit) or via ShurjoPay gateway (no prior debit to
     reverse, so this is the customer's only compensation since no
@@ -587,7 +639,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
     credit goes back to promo credit. Returning it all to the main wallet
     would quietly convert non-withdrawable reward credit into cash the
     customer could withdraw."""
-    order.status = OrderStatus.FAILED
+    order.status = new_status
 
     total = Decimal(str(order.total_amount))
     reward_part = min(Decimal(str(order.reward_amount_used or 0)), total)
@@ -599,7 +651,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
             db, reward_wallet.id, reward_part,
             LedgerRefType.REFUND,
             ref_id=order.id,
-            description=f"Refund to reward credit: order {order.order_no} failed",
+            description=reward_description,
             idempotency_key=f"order-refund-{order.id}-reward"
         )
 
@@ -613,7 +665,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
                 db, wallet.id, cash_part,
                 LedgerRefType.REFUND,
                 ref_id=order.id,
-                description=f"Refund: eSIM provisioning failed for order {order.order_no}",
+                description=cash_description,
                 idempotency_key=f"order-refund-{order.id}"
             )
 
@@ -623,10 +675,11 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
 
     await AuditService.log_action(
         db, actor_id=actor_id, actor_role=actor_role,
-        action="ORDER_PROVISIONING_FAILED_REFUNDED",
+        action=action,
         after_state={
             "order_id": order.id, "product_id": order.product_id,
             "refund_amount": str(order.total_amount), "refunded_to_reward_credit": str(reward_part),
+            **(extra or {}),
         }
     )
 

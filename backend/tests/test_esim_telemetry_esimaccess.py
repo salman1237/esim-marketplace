@@ -412,3 +412,120 @@ async def test_the_esim_status_webhook_persists_a_console_cancel(client, db_sess
     assert res.status_code == 200, res.text
     await db_session.refresh(profile)
     assert profile.status == ESIMStatus.CANCELLED
+
+
+# --- refund on cancel: only if the eSIM never reached a phone ------------
+# Owner's rule (2026-12-08). A cancel refunds eSIM Access's wholesale cost
+# to OUR balance; this is the customer's own refund.
+
+from sqlalchemy import select as _select  # noqa: E402
+
+from app.models.audit import AuditLog  # noqa: E402
+from app.models.order import OrderStatus  # noqa: E402
+from app.models.wallet import LedgerRefType, Wallet, WalletLedgerEntry, WalletType  # noqa: E402
+from app.services.ledger_svc import LedgerService  # noqa: E402
+
+
+async def _balance(db_session, user_id):
+    w = (await db_session.execute(_select(Wallet).where(
+        Wallet.user_id == user_id, Wallet.wallet_type == WalletType.DEFAULT))).scalar_one()
+    await db_session.refresh(w)
+    return Decimal(str(w.balance))
+
+
+async def _refunds(db_session, order_id):
+    return (await db_session.execute(_select(WalletLedgerEntry).where(
+        WalletLedgerEntry.reference_id == order_id, WalletLedgerEntry.reference_type == LedgerRefType.REFUND,
+    ))).scalars().all()
+
+
+@pytest.mark.parametrize("smdp_at_cancel", ["RELEASED", "DOWNLOAD"])  # both seen on beta for CANCEL
+async def test_a_never_installed_cancel_refunds_the_customer_once(client, db_session, smdp_at_cancel):
+    profile, order, product = await _released(client, db_session)
+    before = await _balance(db_session, order.buyer_id)
+
+    await _sync(db_session, profile, order, product, "CANCEL", smdp_at_cancel)
+    await db_session.refresh(order)
+    assert profile.status == ESIMStatus.CANCELLED
+    assert order.status == OrderStatus.CANCELLED
+    assert await _balance(db_session, order.buyer_id) == before + Decimal("4.00")
+
+    # eSIM Access repeats itself (webhook retry, later refresh): no second refund.
+    await _sync(db_session, profile, order, product, "CANCEL", smdp_at_cancel)
+    assert await _balance(db_session, order.buyer_id) == before + Decimal("4.00")
+    assert len(await _refunds(db_session, order.id)) == 1
+
+
+@pytest.mark.parametrize("first_seen", [("GOT_RESOURCE", "ENABLED"), ("GOT_RESOURCE", "INSTALLATION"), ("IN_USE", "ENABLED")])
+async def test_a_cancel_after_it_was_on_a_phone_is_not_refunded(client, db_session, first_seen):
+    profile, order, product = await _released(client, db_session)
+    await _sync(db_session, profile, order, product, *first_seen)
+    before = await _balance(db_session, order.buyer_id)
+
+    await _sync(db_session, profile, order, product, "CANCEL", "RELEASED")
+    await db_session.refresh(order)
+    assert profile.status == ESIMStatus.CANCELLED
+    assert order.status == OrderStatus.COMPLETED
+    assert await _balance(db_session, order.buyer_id) == before
+    assert await _refunds(db_session, order.id) == []
+
+
+async def test_a_cancel_of_an_esim_deleted_from_a_phone_is_not_refunded(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    await _sync(db_session, profile, order, product, "CANCEL", "DELETED")
+    assert await _refunds(db_session, order.id) == []
+
+
+async def test_a_cancel_of_an_activated_esim_is_not_refunded(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    profile.activated_at = datetime(2026, 11, 13, tzinfo=timezone.utc)
+    await db_session.commit()
+    await _sync(db_session, profile, order, product, "CANCEL", "RELEASED")
+    assert await _refunds(db_session, order.id) == []
+
+
+async def test_an_order_that_is_not_completed_is_not_refunded_again(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    order.status = OrderStatus.FAILED  # already refunded by the provisioning path
+    await db_session.commit()
+    await _sync(db_session, profile, order, product, "CANCEL", "RELEASED")
+    assert await _refunds(db_session, order.id) == []
+
+
+async def test_other_final_statuses_never_refund(client, db_session):
+    for status in ("REVOKED", "USED_EXPIRED", "UNUSED_EXPIRED", "SUSPENDED"):
+        profile, order, product = await _released(client, db_session)
+        await _sync(db_session, profile, order, product, status, "RELEASED")
+        assert await _refunds(db_session, order.id) == [], status
+
+
+async def test_a_paid_commission_is_flagged_not_reversed(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    merchant = await register_and_login(client, "cancelcommission")
+    commission_wallet = await LedgerService.ensure_commission_wallet(db_session, merchant["user_id"])
+    await LedgerService.credit(db_session, commission_wallet.id, Decimal("0.40"), LedgerRefType.COMMISSION_EARNED,
+                               ref_id=order.id, description="test commission", idempotency_key=f"tc-{order.id}")
+    await db_session.commit()
+
+    await _sync(db_session, profile, order, product, "CANCEL", "RELEASED")
+    assert len(await _refunds(db_session, order.id)) == 1
+    audit = (await db_session.execute(_select(AuditLog).where(AuditLog.action == "ESIM_CANCELLED_REFUNDED")
+                                      .order_by(AuditLog.created_at.desc()))).scalars().first()
+    assert audit.after_state["order_id"] == order.id
+    assert audit.after_state["commission_entries_not_reversed"] == 1
+    assert audit.after_state["source"] == "esimaccess_status"
+
+
+async def test_the_webhook_refunds_a_never_installed_console_cancel(client, db_session):
+    profile, order, product = await _released(client, db_session)
+    before = await _balance(db_session, order.buyer_id)
+    with patch.object(
+        esim_telemetry_svc.ESIMAccessAdapter, "query_esim",
+        AsyncMock(return_value={"esimList": [_entry(profile.iccid, "CANCEL", "DOWNLOAD")]}),
+    ):
+        res = await client.post(
+            "/api/v1/webhooks/esimaccess",
+            json={"notifyType": "ESIM_STATUS", "content": {"iccid": profile.iccid, "esimStatus": "CANCEL"}},
+        )
+    assert res.status_code == 200, res.text
+    assert await _balance(db_session, order.buyer_id) == before + Decimal("4.00")
