@@ -92,8 +92,24 @@ Session log. Read first at session start, update last at session end.
   `periodNum` accepted by eSIM Access live. Not placed.
   Known limitation (DECISIONS): admin sales reports/reseller lists still
   show the product row's own days/GB for such orders.
-- **Full suite in a clean copy (once, after all four):** started
-  2026-12-08 after FR-M02; result below when it finishes.
+- **Follow-ups the same day (user requests):**
+  - `10c8b05` **eSIM Access "Onboard" fix.** Installed was read from
+    `esimStatus == IN_USE` only, so an installed-but-unused eSIM showed "Not
+    installed yet". `smdpStatus` (new `esim_telemetry.smdp_status`, migration
+    `b5d1e8f40a62`) now decides "on the phone"; IN_USE/USED_UP/USED_EXPIRED
+    decide "plan started". Labels use eSIM Access's terms. Beta, real data,
+    read-only: of 20 eSIMs, 3 are Onboard (were "Not installed yet") and 5
+    expired ones had wrongly been marked never installed.
+  - `63e2c73` **Destination photo upload** (`POST /admin/countries/{id}/image/upload`),
+    always compressed by `image_svc` (bytes-checked JPEG/PNG/WebP, EXIF
+    rotate + strip, max 1600px, WebP q80). Beta: Pillow 13 with WebP in the
+    container, 4000x3000 JPEG -> 1600x1200 WebP; 401 without auth. Not
+    tried with a real admin login (none used); the user can try it from the
+    admin "Destination photos" card.
+  - Flutter API.md updated (`6abc353`, Triptel-flutter main, not pushed).
+- **Full suite in a clean copy (once, after all four):** first run was
+  interrupted when the session restarted; rerun started after `63e2c73`
+  (covers everything above). Result below when it finishes.
 - **Tell the user:** synced Day Pass titles can read "3E+1GB" (old title
   expression, left unchanged); beta has a PENDING KYC submission and two
   throwaway accounts from these checks; PR #8 is still open.
