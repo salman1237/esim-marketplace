@@ -25,6 +25,24 @@ Session log. Read first at session start, update last at session end.
   `backend/app/core/security.py`, `backend/requirements-dev.txt`,
   `backend/tests/conftest.py`). They're the user's, not part of this queue:
   check with the user before committing them.
+- **Start-from-green check (2026-12-08): NOT green, waiting on the user.**
+  Harness docs committed first (`e9405a8`). Full `python -m pytest`:
+  **94 failed, 627 passed** (18 min). Worst files: test_esim_status (19),
+  test_agents (9), test_referrals (7), test_partner_reseller_setup (7),
+  test_agent_bonus (6), test_checkout/test_async_checkout/
+  test_discount_codes/test_partner_orders (5 each). Typical error from
+  background order processing: "No row was found when one was required".
+  **Attribution, tested rather than guessed:** in a throwaway copy of
+  `backend/` (`git archive HEAD`) where only the user's uncommitted
+  `conftest.py` and `security.py` are the committed versions, five of the
+  failing files (test_esim_status, test_checkout, test_agents,
+  test_selling_profit, test_referrals: 42 failures in this tree) ran
+  **73 passed, 0 failed**. So the failures come from the uncommitted
+  `conftest.py` per-test isolation (one connection + SAVEPOINTs, invisible
+  to code that opens its own `AsyncSessionLocal()`, e.g. background order
+  processing), not from committed code. The user's files were not
+  touched. **Next step:** the user decides how to proceed before FR-M04
+  starts.
 
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta
