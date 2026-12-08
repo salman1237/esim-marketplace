@@ -33,6 +33,14 @@ import { formatDate, formatDateTime, formatTime } from "@/lib/datetime";
 import CommissionCell from "@/components/admin/CommissionCell";
 import EsimQr from "@/components/EsimQr";
 
+const KYC_DOCUMENT_LABEL: Record<string, string> = {
+  NID: "National ID",
+  PASSPORT: "Passport",
+  DRIVING_LICENSE: "Driving licence",
+  BIRTH_CERTIFICATE: "Birth certificate",
+  OTHER: "Other document",
+};
+
 type TabId = "overview" | "orders" | "unused-esims" | "catalog" | "users" | "merchants" | "payments" | "withdrawals" | "discounts" | "referrals" | "agents" | "branding" | "translations" | "logs" | "kyc" | "customer-wallet" | "sales" | "finance" | "support";
 
 export default function AdminConsolePage() {
@@ -1777,13 +1785,13 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
       {activeTab === "kyc" && (
         <div className="glass-panel rounded-2xl p-6 border border-gray-200">
           <h3 className="text-base font-bold text-slate-900 mb-1">National ID Verification Queue</h3>
-          <p className="text-xs text-slate-500 mb-4">Review submitted NID numbers and photo documents. Approving sets the user's account as KYC Verified.</p>
+          <p className="text-xs text-slate-500 mb-4">Review submitted document numbers and photos. Approving sets the user's account as KYC Verified.</p>
           <div className="overflow-x-auto frozen-col-table">
             <table className="w-full text-start text-xs">
               <thead className="text-slate-500 border-b border-gray-200">
                 <tr>
                   <th className="py-2">User</th>
-                  <th className="py-2">NID Number</th>
+                  <th className="py-2">Document</th>
                   <th className="py-2">Documents</th>
                   <th className="py-2">Status</th>
                   <th className="py-2">Submitted</th>
@@ -1794,7 +1802,13 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
                 {kycQueue.map((k) => (
                   <tr key={k.id}>
                     <td className="py-2.5 text-slate-700">{k.email}</td>
-                    <td className="py-2.5 font-mono text-slate-700">{k.nid_number}</td>
+                    <td className="py-2.5 text-slate-700">
+                      {/* FR-M03: nid_number holds the number of whichever document was uploaded. */}
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        {KYC_DOCUMENT_LABEL[k.document_type] || k.document_type || "National ID"}
+                      </div>
+                      <div className="font-mono">{k.nid_number}</div>
+                    </td>
                     <td className="py-2.5 space-x-2">
                       <button onClick={() => handleViewKycDocument(k.id, "front")} className="text-admin-600 hover:text-admin-700 underline underline-offset-2">Front</button>
                       {k.has_back_document && (

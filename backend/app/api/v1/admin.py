@@ -2520,6 +2520,7 @@ async def get_kyc_queue(db: AsyncSession = Depends(get_db)):
             "username": u.username,
             "email": u.email,
             "nid_number": s.nid_number,
+            "document_type": s.document_type.value,
             "status": s.status.value,
             "rejection_reason": s.rejection_reason,
             "has_back_document": s.document_back_filename is not None,

@@ -1,6 +1,21 @@
 # DECISIONS.md
 Judgment calls, newest first. Each: what, why, revisit-if.
 
+## 2026-12-08 — FR-M03 KYC document type: enum on the submission, web form unchanged
+- `KYCSubmission.document_type` is a Postgres enum (`kycdocumenttype`),
+  server default `NID`: existing rows become NID in the migration itself,
+  and an older client that never sends the field submits NID.
+- `nid_number` keeps its name (now "document number"); no rename, so no
+  client breaks.
+- An unknown value is rejected by FastAPI's enum validation (422) before
+  anything is saved.
+- The admin queue is the only admin KYC view (list; no detail page), so
+  that's where the type shows: a "Document" column with the type label
+  above the number.
+- The customer web KYC form (profile page) is unchanged: it asks for a
+  national ID and keeps sending the default. A type picker there wasn't
+  in scope. **Revisit if** web customers need to submit other documents.
+
 ## 2026-12-08 — FR-M04 public FAQ: ordered by title; exact tag match; verified in a clean copy
 - **Order:** by title. `FaqArticle` has no admin-set order field (only
   title/body/tags/is_active/timestamps), and adding one wasn't asked for.
