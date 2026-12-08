@@ -51,7 +51,15 @@ Session log. Read first at session start, update last at session end.
   the real answer). Revert check done. Flutter: `docs/API.md` documented,
   FR-R23 unblocked (`df5f3de`). Gotcha: the Flutter feature_list is
   hand-formatted - edit an item's lines, never json.dump the whole file.
-- **Next step:** FR-M03 (KYC `document_type`).
+- **FR-M03 passing (2026-12-08), `c34608b`.** `KYCSubmission.document_type`
+  enum (migration `e7b3a92c4d15`, existing rows -> NID, round-trip tested
+  on a fresh DB with a pre-existing row). Optional on `POST /kyc/submit`
+  (default NID, unknown -> 422), returned by `/kyc/me` and the admin queue,
+  shown on the admin page. Beta: 422 / NID default / PASSPORT round-trip,
+  all confirmed with a throwaway account (its PENDING submission is left in
+  beta's admin queue - test data). Flutter: API.md §11, new FR-F15b
+  (`e928217`).
+- **Next step:** FR-M01 (`Country.image_url`).
 
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta

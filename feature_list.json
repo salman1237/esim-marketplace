@@ -291,8 +291,12 @@
       "id": "FR-M03",
       "behavior": "KYC document_type (PASSPORT|NID|DRIVING_LICENSE|BIRTH_CERTIFICATE|OTHER) on submit, /kyc/me and admin review",
       "verification": "cd backend && python -m pytest tests/test_kyc_document_type.py",
-      "state": "not_started",
-      "evidence": null
+      "state": "passing",
+      "evidence": {
+        "commit": "c34608b",
+        "beta_check": "throwaway account on beta: POST /kyc/submit document_type=LIBRARY_CARD -> 422 (enum error, nothing saved); no document_type -> 200, GET /kyc/me -> {\"submitted\":true,\"status\":\"PENDING\",\"document_type\":\"NID\",...}; resubmit document_type=PASSPORT -> 200, GET /kyc/me -> document_type \"PASSPORT\"",
+        "notes": "tests/test_kyc_document_type.py 9 (default NID, each of the 5 values, invalid 422, resubmit changes type, admin queue shows it) + test_kyc.py 4 pass. Revert check: dropped document_type on a new submission -> 5 failed, restored byte-identical. Migration e7b3a92c4d15 on a fresh DB with a pre-existing row: upgrade -> row reads NID; downgrade -1 -> column and enum type gone, row kept; upgrade again OK. Frontend build clean (admin queue 'Document' column). Support/chat suites 102 passed + 1 known conftest failure. Flutter: API.md section 11 + FR-F15b added (triptel-flutter e928217). Left on beta: one PENDING KYC submission from throwaway account kyccheck_*."
+      }
     },
     {
       "id": "FR-M01",
