@@ -59,7 +59,18 @@ Session log. Read first at session start, update last at session end.
   all confirmed with a throwaway account (its PENDING submission is left in
   beta's admin queue - test data). Flutter: API.md §11, new FR-F15b
   (`e928217`).
-- **Next step:** FR-M01 (`Country.image_url`).
+- **FR-M01 passing (2026-12-08), `7aafe3a`.** Nullable `Country.image_url`
+  on `CountryResponse` (countries list + destination page), set/cleared via
+  `PUT /admin/countries/{id}/image` (https only, audited) from a new admin
+  "Destination photos" card. Beta: `image_url: null` in both endpoints,
+  admin endpoint 401 without auth; no photo set on beta (none invented).
+  Flutter: API.md §3, FR-F03 unblocked (`02d5301`, `bd73874`). Gotcha: the
+  Flutter API.md has CRLF line endings - a failed Edit there doesn't stop a
+  chained commit, so check the diff before committing.
+- **Next step:** FR-M02 (Day Pass any number of days). Needs the sync to
+  store each Day Pass's real daily rate and daily volume: a synced row only
+  has its 7- or 15-day totals, and the daily volume can't be recovered
+  exactly from a rounded total. Ask the user before any real beta order.
 
 ## Current state (2026-11-18) — mode: AUTONOMOUS, web ships first
 - **Phase:** FR-C101-C105 shipped and now genuinely confirmed live on beta

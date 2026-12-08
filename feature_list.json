@@ -302,8 +302,12 @@
       "id": "FR-M01",
       "behavior": "Country.image_url (nullable) on CountryResponse + admin catalog editor field",
       "verification": "cd backend && python -m pytest tests/test_country_image.py",
-      "state": "not_started",
-      "evidence": null
+      "state": "passing",
+      "evidence": {
+        "commit": "7aafe3a",
+        "beta_check": "GET https://beta.triptel.co/api/v1/catalog/countries?search=Bangladesh -> [{\"id\":18,\"iso2\":\"BD\",...,\"flag_url\":\"https://flagcdn.com/w80/bd.png\",\"image_url\":null,...,\"slug\":\"bangladesh\"}]; GET /catalog/destinations/bangladesh -> country.image_url null; PUT /admin/countries/50/image without auth -> 401. No photo set on beta (no admin credentials used; none invented).",
+        "notes": "tests/test_country_image.py 4/4: null by default in both endpoints, admin set -> both endpoints + admin list, clear via null/''/omitted, http/garbage/javascript: -> 422, non-admin 403, unknown country 404. Revert check: removed image_url from CountryResponse -> 3 failed, restored byte-identical. Migration f2c6d8a1b374 round-trip on a fresh DB with an existing country (stays null; down drops the column; up again OK). Frontend build clean (new Destination photos card). Catalog + support/chat suites 145 passed + 1 known conftest failure. Flutter: API.md section 3 + FR-F03 unblocked (triptel-flutter 02d5301, bd73874)."
+      }
     },
     {
       "id": "FR-M02",
