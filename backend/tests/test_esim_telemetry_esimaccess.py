@@ -529,3 +529,18 @@ async def test_the_webhook_refunds_a_never_installed_console_cancel(client, db_s
         )
     assert res.status_code == 200, res.text
     assert await _balance(db_session, order.buyer_id) == before + Decimal("4.00")
+
+
+async def test_an_already_cancelled_profile_is_still_refunded_on_the_next_cancel(client, db_session):
+    """Real case on beta: 6 profiles became CANCELLED by the status sync
+    before refunds existed. The next CANCEL answer must refund them once."""
+    profile, order, product = await _released(client, db_session, status=ESIMStatus.CANCELLED)
+    before = await _balance(db_session, order.buyer_id)
+
+    await _sync(db_session, profile, order, product, "CANCEL", "DOWNLOAD")
+    await db_session.refresh(order)
+    assert order.status == OrderStatus.CANCELLED
+    assert await _balance(db_session, order.buyer_id) == before + Decimal("4.00")
+
+    await _sync(db_session, profile, order, product, "CANCEL", "DOWNLOAD")
+    assert len(await _refunds(db_session, order.id)) == 1

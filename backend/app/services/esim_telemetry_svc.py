@@ -375,16 +375,20 @@ async def get_telemetry(
                 "esim_profile_status_synced_from_supplier", esim_profile_id=profile.id,
                 esim_status=merged["status_text"], before=before.value, after=profile.status.value,
             )
-            if profile.status == ESIMStatus.CANCELLED and never_installed(
-                profile, was_installed=was_installed, is_installed=merged["is_installed"],
-                smdp_status=merged["smdp_status"],
-            ):
-                # Local import: checkout_svc is the refund funnel and imports
-                # far more than this module should load at import time.
-                from app.services.checkout_svc import refund_cancelled_esim
-                cancelled_order = order if order is not None else await db.get(Order, profile.order_id)
-                if cancelled_order is not None:
-                    await refund_cancelled_esim(db, cancelled_order, source="esimaccess_status")
+        # On every CANCEL answer, not only when the status changes: a profile
+        # that became CANCELLED before refunds existed (or whose refund didn't
+        # commit) must still get one. refund_cancelled_esim does nothing once
+        # the order is no longer COMPLETED, so repeating this is safe.
+        if merged["status_text"] == "CANCEL" and profile.status == ESIMStatus.CANCELLED and never_installed(
+            profile, was_installed=was_installed, is_installed=merged["is_installed"],
+            smdp_status=merged["smdp_status"],
+        ):
+            # Local import: checkout_svc is the refund funnel and imports
+            # far more than this module should load at import time.
+            from app.services.checkout_svc import refund_cancelled_esim
+            cancelled_order = order if order is not None else await db.get(Order, profile.order_id)
+            if cancelled_order is not None:
+                await refund_cancelled_esim(db, cancelled_order, source="esimaccess_status")
 
     await db.commit()
     await db.refresh(row)
