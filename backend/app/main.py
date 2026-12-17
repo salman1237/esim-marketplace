@@ -20,6 +20,7 @@ from app.models.settings import PlatformSetting, CurrencyRate, Language, Transla
 from app.services.ledger_svc import LedgerService
 from app.services.currency_svc import CurrencyService
 from app.services.catalog_sync_svc import sync_vivape_catalog, sync_esimaccess_catalog
+from app.services.supplier_settings_svc import any_vivape_supplier_enabled
 from app.services.webhook_svc import retry_failed_webhooks
 from app.services.order_fulfilment import recover_stuck_orders
 from app.services.trip_feedback_svc import send_due_trip_feedback_reminders
@@ -137,6 +138,11 @@ async def lifespan(app: FastAPI):
         async def _scheduled_catalog_sync():
             async with AsyncSessionLocal() as db:
                 try:
+                    # No VivaPe supplier enabled -> don't pull its catalog
+                    # back in (see any_vivape_supplier_enabled).
+                    if not await any_vivape_supplier_enabled(db):
+                        logger.info("scheduled_catalog_sync_skipped", reason="no VivaPe supplier enabled")
+                        return
                     result = await sync_vivape_catalog(db)
                     logger.info("scheduled_catalog_sync_completed", **result)
                 except Exception as e:
