@@ -9,11 +9,12 @@ from decimal import ROUND_HALF_UP, Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.models.catalog import Product
+from app.models.settings import PlatformSetting
 from app.services.catalog_sync_svc import sync_esimaccess_catalog
-from app.services.pricing_svc import set_selling_profit_pct
+from app.services.pricing_svc import SELLING_PROFIT_KEY, get_selling_profit_pct, set_selling_profit_pct
 from conftest import create_test_product, register_and_login
 
 pytestmark = pytest.mark.asyncio
@@ -92,10 +93,23 @@ async def test_quote_for_a_synced_period_equals_that_synced_row(client, db_sessi
 async def test_quote_follows_the_admin_selling_profit(client, db_session):
     rows = await _synced_day_pass(db_session)
     admin = await register_and_login(client, "daypassprofitadmin")
-    await set_selling_profit_pct(db_session, Decimal("40"), admin["user_id"])
-    await db_session.commit()
-    body = (await _quote(client, rows[7].id, 30)).json()
-    assert Decimal(body["retail_price"]) == expected(30, Decimal("40"))[0]
+    # The profit % is one platform-wide setting that also reprices the whole
+    # catalog, and this test database has no per-test rollback: put it back
+    # exactly as found, or every later pricing test sees 40%.
+    previous = await get_selling_profit_pct(db_session)
+    had_row = (await db_session.execute(
+        select(PlatformSetting).where(PlatformSetting.key == SELLING_PROFIT_KEY)
+    )).scalar_one_or_none() is not None
+    try:
+        await set_selling_profit_pct(db_session, Decimal("40"), admin["user_id"])
+        await db_session.commit()
+        body = (await _quote(client, rows[7].id, 30)).json()
+        assert Decimal(body["retail_price"]) == expected(30, Decimal("40"))[0]
+    finally:
+        await set_selling_profit_pct(db_session, previous, admin["user_id"])
+        if not had_row:
+            await db_session.execute(delete(PlatformSetting).where(PlatformSetting.key == SELLING_PROFIT_KEY))
+        await db_session.commit()
 
 
 @pytest.mark.parametrize("days", [0, -1, 366, 1000])

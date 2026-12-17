@@ -350,7 +350,17 @@ async def test_mass_deactivation_is_refused_and_everything_stays_purchasable(db_
     db_session.add(country)
     await db_session.flush()
 
-    for i in range(MIN_DEACTIVATION_FLOOR + 5):
+    # The breaker compares stale rows to ALL active eSIM Access rows, and
+    # this test database is shared (no per-test rollback), so rows other
+    # tests left active dilute the share. Make "the whole feed vanished"
+    # implausible regardless: stale > 20% of (existing + stale) needs
+    # stale > existing / 4.
+    existing_active = (await db_session.execute(
+        select(func.count()).select_from(Product).where(
+            Product.is_active.is_(True), Product.supplier_reference == "esimaccess")
+    )).scalar_one()
+    stale_rows = max(MIN_DEACTIVATION_FLOOR + 5, existing_active // 4 + 10)
+    for i in range(stale_rows):
         db_session.add(Product(
             id=str(uuid.uuid4()), country_id=country.id, title_en=f"Product {i}",
             data_amount_gb=Decimal("1.00"), validity_days=7, cost_price=Decimal("0.70"),
@@ -379,4 +389,4 @@ async def test_mass_deactivation_is_refused_and_everything_stays_purchasable(db_
             Product.supplier_package_code.like(f"MASS{suffix}%"),
         )
     )).scalars().all()
-    assert len(still_active) == MIN_DEACTIVATION_FLOOR + 5  # every one of mine still purchasable
+    assert len(still_active) == stale_rows  # every one of mine still purchasable

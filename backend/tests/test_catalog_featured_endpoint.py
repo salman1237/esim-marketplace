@@ -81,7 +81,9 @@ async def test_inactive_highlighted_product_is_excluded(client, db_session):
     await db_session.commit()
 
     res = await client.get("/api/v1/catalog/featured")
-    assert res.json() == []
+    # Only this product's absence is the claim: other tests' highlighted
+    # products can still be in the shared test database.
+    assert product.id not in {p["product_id"] for p in res.json()}
 
 
 async def test_highlighted_product_in_an_inactive_country_is_excluded(client, db_session):
@@ -97,7 +99,9 @@ async def test_highlighted_product_in_an_inactive_country_is_excluded(client, db
     await db_session.commit()
 
     res = await client.get("/api/v1/catalog/featured")
-    assert res.json() == []
+    # Only this product's absence is the claim: other tests' highlighted
+    # products can still be in the shared test database.
+    assert product.id not in {p["product_id"] for p in res.json()}
 
 
 async def test_admin_can_set_and_unset_the_storefront_highlight(client, db_session, promote_role):
