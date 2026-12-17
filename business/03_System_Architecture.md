@@ -370,20 +370,22 @@ esim_withdrawal_uploads_data · esim_support_uploads_data · esim_logs_data
 ### Pipeline
 
 ```
-git push origin main
-      ↓
-GitHub Actions "Test & Deploy"
-      ├─ backend-tests: 382 pytest tests against a Postgres service container
-      └─ deploy (only on main, only if tests pass)
-            └─ POST /api/compose.deploy to the Dokploy API, retried 3×
-                  ↓
-            container rebuild → entrypoint runs `alembic upgrade head` → app starts
+git push origin main            (development → beta works the same way)
+      ├─ Dokploy auto-deploy (branch set per app in Dokploy)
+      │     └─ container rebuild → entrypoint runs `alembic upgrade head` → app starts
+      └─ GitHub Actions "Tests" (in parallel, does NOT gate the deploy)
+            └─ backend-tests: full pytest suite against a Postgres service container
 ```
 
-The pipeline calls the Dokploy **API** rather than using its git webhook: the
-webhook silently no-ops on a branch mismatch and reports it as a redirect,
-which `curl -f` does not treat as failure. That silent no-op caused a real
-outage on 3 September 2026.
+Dokploy deploys on push by itself: `esim-stack` follows `main`
+(triptel.co), `esim-stack-beta` follows `development` (beta.triptel.co).
+Until December 2026 CI also had a `deploy` job calling the Dokploy API; it
+was removed because it duplicated the auto-deploy and GitHub runners could
+no longer reach the API (connect timeouts). Consequences: a push to `main`
+reaches production before CI finishes, so run the tests on `development`
+first, and the September 2026 lesson still holds — the push webhook once
+silently no-op'd on a branch mismatch (outage on 3 September 2026), so after
+every push confirm in Dokploy that a deployment actually ran.
 
 ### The verification rule
 
