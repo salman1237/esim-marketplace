@@ -446,14 +446,16 @@ redeploys (postgres, uploads, kyc_uploads, withdrawal_uploads,
 support_uploads, logs).
 
     git push origin main
-      → GitHub Actions: 382 backend tests against a Postgres service container
-      → if green: POST /api/compose.deploy to the Dokploy API (retried 3×)
+      → Dokploy auto-deploy (main → triptel.co, development → beta)
       → container rebuild → entrypoint runs `alembic upgrade head` → app starts
+      (GitHub Actions "Tests" runs the backend suite in parallel; it does not gate the deploy)
 
-The pipeline calls the Dokploy API rather than using its git webhook,
-because the webhook silently no-ops on a branch mismatch and reports it as a
-redirect that curl -f treats as success. That silent no-op caused a real
-outage on 3 September 2026. Hence the standing rule: **a green CI run is not
+Deploys rely on Dokploy's own auto-deploy on push. CI used to trigger them
+through the Dokploy API instead; that job was removed in December 2026 (it
+duplicated the auto-deploy and GitHub could no longer reach the API). The
+push webhook once silently no-op'd on a branch mismatch (a real outage on
+3 September 2026), so after every push confirm a deployment actually ran.
+Hence the standing rule: **a green CI run is not
 proof that production changed** — verify against the live system directly.
 
 

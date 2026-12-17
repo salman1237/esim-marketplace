@@ -1,4 +1,13 @@
-name: Test & Deploy
+name: Tests
+
+# Tests only. Deploying is Dokploy's job: both compose apps auto-deploy on
+# push (esim-stack <- main = triptel.co, esim-stack-beta <- development =
+# beta.triptel.co; branch configured in Dokploy). The old CI "deploy" job
+# duplicated that and, from Dec 2026, could no longer reach the Dokploy API
+# from GitHub runners (connect timeouts on :3000), turning every push red.
+# A red run here therefore means a failing test - and it does NOT stop a
+# deploy, so check this run before/after pushing to main, and verify the
+# live site directly after every deploy.
 
 on:
   push:
@@ -38,70 +47,3 @@ jobs:
           SECRET_KEY: ci-test-secret-key-not-for-production
           ENVIRONMENT: development
         run: python -m pytest tests/ -v
-
-  deploy:
-    needs: backend-tests
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Dokploy deployment and wait for it to finish
-        env:
-          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
-          # main -> production (triptel.co), development -> beta (beta.triptel.co).
-          # Two separate Dokploy compose apps, two separate compose IDs; which
-          # one gets redeployed follows the branch that was actually pushed,
-          # never a hardcoded default.
-          COMPOSE_ID: ${{ github.ref == 'refs/heads/main' && secrets.DOKPLOY_COMPOSE_ID || secrets.DOKPLOY_BETA_COMPOSE_ID }}
-          DOKPLOY_URL: http://89.116.122.118:3000
-          # Passed as an env var (not interpolated into the shell command)
-          # since a commit message is untrusted, multi-line content.
-          COMMIT_TITLE: ${{ github.event.head_commit.message }}
-        run: |
-          set -e
-          echo "Branch: ${{ github.ref_name }}"
-          echo "Triggering deploy via Dokploy API (the push webhook silently no-ops on a git-branch mismatch it reports as a redirect, which curl -f does not treat as failure — this endpoint gives an honest queued/error result instead)..."
-          payload=$(python3 -c "import json,os; print(json.dumps({'composeId': os.environ['COMPOSE_ID'], 'title': os.environ['COMMIT_TITLE']}))")
-          # --max-time/--connect-timeout so a network blip between the
-          # runner and the VPS fails fast (a few seconds) instead of
-          # hanging ~2 minutes on OS-level defaults - confirmed live: one
-          # run's trigger call hung the full 2m16s before curl gave up,
-          # while the exact same call from elsewhere succeeded in 0.2s.
-          # Retried since it's a one-shot call — a single blip shouldn't
-          # fail the whole deploy when a second attempt would work.
-          trigger_response=""
-          for attempt in 1 2 3; do
-            if trigger_response=$(curl -sf --connect-timeout 10 --max-time 30 -X POST "$DOKPLOY_URL/api/compose.deploy" \
-              -H "x-api-key: $DOKPLOY_API_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$payload"); then
-              break
-            fi
-            echo "Trigger attempt $attempt failed, retrying..."
-            trigger_response=""
-            sleep 5
-          done
-          if [ -z "$trigger_response" ]; then
-            echo "Could not trigger deployment after 3 attempts."
-            exit 1
-          fi
-          echo "Trigger response: $trigger_response"
-
-          echo "Polling deployment status via deployment.allByCompose (properly date-sorted — compose.one's embedded deployments array is not reliably ordered)..."
-          for i in $(seq 1 40); do
-            sleep 15
-            latest=$(curl -sf --connect-timeout 10 --max-time 30 -H "x-api-key: $DOKPLOY_API_KEY" "$DOKPLOY_URL/api/deployment.allByCompose?composeId=$COMPOSE_ID" \
-              | python3 -c "import json,sys; d=sorted(json.load(sys.stdin), key=lambda x: x['createdAt'], reverse=True); print(d[0]['status'] + '|' + d[0]['logPath'])") || { echo "  poll request failed, will retry"; continue; }
-            status="${latest%%|*}"
-            logpath="${latest#*|}"
-            echo "  [$((i * 15))s] status: $status"
-            if [ "$status" = "done" ]; then
-              echo "Deployment succeeded."
-              exit 0
-            fi
-            if [ "$status" = "error" ]; then
-              echo "Deployment failed. Log: $logpath"
-              exit 1
-            fi
-          done
-          echo "Timed out waiting for deployment to finish."
-          exit 1

@@ -138,6 +138,26 @@ Session log. Read first at session start, update last at session end.
   €12.48, audited `ESIM_CANCELLED_REFUNDED`); 1 REVOKED and 5 USED_EXPIRED
   updated, not refunded. Merchant/agent commissions are not reversed (none
   on these 6).
+- **RELEASED TO PRODUCTION 2026-12-17: PR #9, main = `71a672c`** (91
+  commits, 17 migrations; code identical to development `e705c22`).
+  Backups first: prod DB dump `/root/backups/esim-prod-db-20261217T041438Z-pre-merge.dump`
+  (test-restored, row counts matched; copy in `D:\eSim-backups`), tag
+  `backup/prod-pre-merge-20261217` (= old prod `12acc42`), repo bundle,
+  tar of prod's deployed folder. Main's #6/#7 were already in development
+  (merge 831d833, no net change). Migrations rehearsed on a restored prod
+  copy (all 34 tables read OK). CI had been red since Nov 18 from tests
+  leaking state (which would also have skipped the prod deploy); fixed in
+  `e705c22`, tests only: **830 passed** on development and on main.
+  Prod verified directly: schema `c8f2a4d61e97`, row counts unchanged,
+  running code = main, new endpoints 200, 0 error log lines, frontend
+  compiled against https://triptel.co.
+  **Open for the owner:** (1) VivaPe login has returned 503 on every prod
+  catalog sync since at least Dec 6, and it's prod's only supplier.
+  (2) AI assistant and eSIM Access are off on prod: no AZURE_OPENAI_* /
+  ESIMACCESS_* in prod compose or Dokploy env. (3) Prod Dokploy
+  auto-deploys on push (backend restarted 2 min after the merge, before
+  CI tests finished), so the CI test gate doesn't protect prod. (4) PR #8
+  (pgvector) isn't needed by any migration.
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates

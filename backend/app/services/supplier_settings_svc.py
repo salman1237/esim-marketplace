@@ -88,6 +88,16 @@ async def get_enabled_suppliers(db: AsyncSession) -> frozenset[str]:
     return _normalize(setting.value)
 
 
+async def any_vivape_supplier_enabled(db: AsyncSession) -> bool:
+    """Whether the scheduled VivaPe catalog sync should run at all. With
+    every VivaPe wholesaler (ESIM_REFERENCES) switched off, syncing would
+    only re-insert hidden rows - on prod that is exactly what must not
+    happen after the 2026-12-18 catalog wipe, where VivaPe's products were
+    deleted and only eSIM Access was left enabled. The admin console's
+    manual "sync VivaPe" button stays an explicit override."""
+    return bool(await get_enabled_suppliers(db) & frozenset(ESIM_REFERENCES))
+
+
 def supplier_visible_filter(column, enabled: Iterable[str]):
     """The SQLAlchemy predicate every customer/partner-facing catalog query
     filters by, in addition to Product.is_active. A NULL supplier_reference

@@ -15,6 +15,7 @@ from app.services.supplier_settings_svc import (
     get_enabled_suppliers,
     serialize_all,
     set_enabled_suppliers,
+    any_vivape_supplier_enabled,
 )
 from app.models.catalog import Country
 from sqlalchemy import select
@@ -253,3 +254,29 @@ async def test_the_update_is_audit_logged(client, db_session, promote_role):
 async def test_an_unauthenticated_request_cannot_read_or_write(client):
     assert (await client.get("/api/v1/admin/supplier-settings")).status_code in (401, 403)
     assert (await client.put("/api/v1/admin/supplier-settings", json={"enabled_suppliers": []})).status_code in (401, 403)
+
+
+async def _restore_enabled_suppliers(db_session, previous):
+    # The shared test DB has no per-test rollback: put the setting back so
+    # later tests in other files see the state they had before these ran.
+    await set_enabled_suppliers(db_session, sorted(previous), admin_id=None)
+
+
+async def test_vivape_sync_is_off_when_only_esim_access_is_enabled(db_session):
+    # Prod after the 2026-12-18 wipe: only eSIM Access enabled, so the
+    # scheduled VivaPe sync must not run and re-insert deleted products.
+    previous = await get_enabled_suppliers(db_session)
+    try:
+        await set_enabled_suppliers(db_session, ["esimaccess"], admin_id=None)
+        assert await any_vivape_supplier_enabled(db_session) is False
+    finally:
+        await _restore_enabled_suppliers(db_session, previous)
+
+
+async def test_vivape_sync_runs_when_any_vivape_wholesaler_is_enabled(db_session):
+    previous = await get_enabled_suppliers(db_session)
+    try:
+        await set_enabled_suppliers(db_session, ["telna_esim", "esimaccess"], admin_id=None)
+        assert await any_vivape_supplier_enabled(db_session) is True
+    finally:
+        await _restore_enabled_suppliers(db_session, previous)
