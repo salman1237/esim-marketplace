@@ -41,6 +41,17 @@ services:
       SUPPLIER_TIMEZONE: ${SUPPLIER_TIMEZONE:-Asia/Hong_Kong}
       VIVAPE_EMAIL: ${VIVAPE_EMAIL:?VIVAPE_EMAIL env var is required}
       VIVAPE_PASSWORD: ${VIVAPE_PASSWORD:?VIVAPE_PASSWORD env var is required}
+      # eSIM Access - prod's only enabled supplier since the 2026-12-18
+      # catalog wipe. Compose only forwards variables listed here, so
+      # without these lines the keys in Dokploy's env never reach the
+      # container and the app falls back to config.py's placeholder
+      # (eSIM Access answers errorCode 000102 "RT-AccessCode error").
+      # Soft defaults, same as docker-compose.beta.yml: if the keys aren't
+      # in Dokploy yet the deploy still succeeds and only eSIM Access's own
+      # calls fail. Switch to :?required once they're confirmed set.
+      ESIMACCESS_BASE_URL: ${ESIMACCESS_BASE_URL:-https://api.esimaccess.com/api/v1/open}
+      ESIMACCESS_ACCESS_CODE: ${ESIMACCESS_ACCESS_CODE:-dev-only-not-a-real-access-code}
+      ESIMACCESS_SECRET_KEY: ${ESIMACCESS_SECRET_KEY:-dev-only-not-a-real-secret-key}
       SHURJOPAY_BASE_URL: ${SHURJOPAY_BASE_URL:-https://sandbox.shurjopayment.com}
       SHURJOPAY_USERNAME: ${SHURJOPAY_USERNAME:?SHURJOPAY_USERNAME env var is required}
       SHURJOPAY_PASSWORD: ${SHURJOPAY_PASSWORD:?SHURJOPAY_PASSWORD env var is required}
