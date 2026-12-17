@@ -158,6 +158,31 @@ Session log. Read first at session start, update last at session end.
   auto-deploys on push (backend restarted 2 min after the merge, before
   CI tests finished), so the CI test gate doesn't protect prod. (4) PR #8
   (pgvector) isn't needed by any migration.
+- **2026-12-17/18: CI is tests-only; PROD DATA WIPED (owner's explicit
+  request); released as PR #10, main = `786b73f`.**
+  - CI: GitHub runners could no longer connect to the Dokploy API (:3000,
+    10 s connect timeouts), so every push went red after the tests had
+    passed. The owner chose to remove the `deploy` job (`b9b6892`).
+    Dokploy auto-deploys on push from the right branches (esim-stack <-
+    main, esim-stack-beta <- development). The workflow is now "Tests".
+    A red run means failing tests and does not stop a deploy.
+  - Prod wipe, done in one transaction, owner's choices confirmed one by
+    one: all 69,844 VivaPe products deleted (worldmove/telna/esimgo; prod
+    had 0 eSIM Access products, so **the prod catalog is empty**);
+    `enabled_suppliers` = `["esimaccess"]`. All orders, eSIMs, payment
+    logs, wallet ledger, redemptions, manual payments, telemetry, supplier
+    and webhook logs, agent bonus requests, audit log and support tickets
+    cleared. Every wallet set to €0 (18 held €10,291.97). Kept: 169 users,
+    their wallets, merchant/agent profiles, KYC, bank accounts, API keys,
+    discount codes, settings, countries/languages/translations.
+    Backup: `/root/backups/esim-prod-db-20261217T191413Z-pre-wipe.dump`
+    (sha256 189f43a6…76b2bc; copy in `D:\eSim-backups`).
+  - `eea387e`: the scheduled VivaPe sync is skipped when no VivaPe
+    supplier is enabled. It used to re-insert hidden products. 832 passed.
+    Prod log shows `scheduled_catalog_sync_skipped` after the deploy.
+  - **Open:** prod sells nothing until eSIM Access keys are added to prod
+    (compose + Dokploy env). Orphaned upload files (receipts, support
+    attachments) are still on disk.
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates
