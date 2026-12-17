@@ -24,7 +24,18 @@
 
 services:
   esim-db-beta:
-    image: postgres:16-alpine
+    # Swapped from postgres:16-alpine for FR-C501 (pgvector) - confirmed
+    # live that the stock image has no vector extension at all (checked
+    # pg_available_extensions, empty). pgvector/pgvector:pg16 is the
+    # official postgres:16 image (Debian/glibc, not Alpine/musl) with
+    # pgvector compiled in - same Postgres major version, so the existing
+    # data directory/volume is compatible, but the libc change means text
+    # collation ("en_US.utf8" - confirmed live on both beta and prod) may
+    # sort differently even under the same locale name. See
+    # docs/Technical_Requirements.md / DECISIONS.md: a REINDEX after this
+    # lands is required, not optional, to rule out silently wrong index
+    # results from that collation change - don't skip it.
+    image: pgvector/pgvector:pg16
     container_name: esim-db-beta
     restart: unless-stopped
     environment:
@@ -65,6 +76,30 @@ services:
       SUPPLIER_TIMEZONE: ${SUPPLIER_TIMEZONE:-Asia/Hong_Kong}
       VIVAPE_EMAIL: ${VIVAPE_EMAIL:?VIVAPE_EMAIL env var is required}
       VIVAPE_PASSWORD: ${VIVAPE_PASSWORD:?VIVAPE_PASSWORD env var is required}
+      ESIMACCESS_BASE_URL: ${ESIMACCESS_BASE_URL:-https://api.esimaccess.com/api/v1/open}
+      # Soft defaults, not :?required, unlike VIVAPE_EMAIL/PASSWORD above -
+      # those have been configured in Dokploy since launch, so requiring
+      # them is safe; this is a brand-new var on its first-ever deploy, and
+      # a hard-required var with nothing set yet would fail the ENTIRE
+      # beta deploy outright rather than just leave eSIM Access's own calls
+      # failing gracefully. Switch to :?required once these are confirmed
+      # set in Dokploy's Environment Variables UI for this app.
+      ESIMACCESS_ACCESS_CODE: ${ESIMACCESS_ACCESS_CODE:-dev-only-not-a-real-access-code}
+      ESIMACCESS_SECRET_KEY: ${ESIMACCESS_SECRET_KEY:-dev-only-not-a-real-secret-key}
+      # AI assistant on support chat (FR-C506) - same soft-default
+      # reasoning as ESIMACCESS_* above: these were just added to
+      # Dokploy's env store, this is their first-ever deploy, and
+      # settings.azure_openai_configured already degrades gracefully
+      # (no AI reply, never a failed request) if they're blank -
+      # app/core/config.py's own :?required guard never applies to
+      # these. Confirmed live: adding the vars to Dokploy's env store
+      # ALONE did not reach the container - docker-compose has no
+      # env_file directive for this service, so a var not listed here
+      # explicitly is simply never interpolated in, no matter what's in
+      # Dokploy's own store.
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_CHAT_DEPLOYMENT: ${AZURE_OPENAI_CHAT_DEPLOYMENT:-gpt-5-mini}
       SHURJOPAY_BASE_URL: ${SHURJOPAY_BASE_URL:-https://sandbox.shurjopayment.com}
       SHURJOPAY_USERNAME: ${SHURJOPAY_USERNAME:?SHURJOPAY_USERNAME env var is required}
       SHURJOPAY_PASSWORD: ${SHURJOPAY_PASSWORD:?SHURJOPAY_PASSWORD env var is required}

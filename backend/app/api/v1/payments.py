@@ -20,11 +20,14 @@ from app.services.shurjopay_svc import ShurjoPayService
 from app.services.currency_svc import CurrencyService
 from app.services.ledger_svc import LedgerService
 from app.services.topup_limits_svc import get_topup_limits
-from app.services import discount_svc
+from app.services import day_pass_svc, discount_svc
 from app.services.checkout_svc import resolve_beneficiary, RESELLER_ROLES
 from app.services.order_fulfilment import start_fulfilment
 from app.core.logging import get_logger
 from app.services.email_svc import EmailService
+from app.models.order import ESIMProfile, EsimTopupStatus
+from app.schemas.esim_topup import TopupPurchaseRequest
+from app.services import esim_topup_svc
 
 logger = get_logger(__name__)
 
@@ -150,7 +153,11 @@ async def initiate_order_via_shurjopay(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    list_price = Decimal(str(product.retail_price))
+    # FR-M02: same server-side Day Pass pricing as the wallet path.
+    try:
+        list_price, cost_amount, day_pass = await day_pass_svc.checkout_terms(db, product, req.days)
+    except day_pass_svc.DayPassError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     try:
         discount_code, discount_amount = await discount_svc.resolve_for_checkout(
             db, req.discount_code, current_user, product, list_price
@@ -166,12 +173,13 @@ async def initiate_order_via_shurjopay(
         beneficiary_id=beneficiary_id,
         product_id=product.id,
         total_amount=total_cost,
-        cost_amount=product.cost_price,
+        cost_amount=cost_amount,
         currency=product.currency,
         payment_method=PaymentMethod.SHURJOPAY,
         status=OrderStatus.PENDING,
         is_reseller_order=req.is_buy_for_user
     )
+    day_pass_svc.apply_to_order(order, day_pass)
     db.add(order)
     await db.flush()
 
@@ -184,7 +192,11 @@ async def initiate_order_via_shurjopay(
     # "ORDERPAY-" prefix distinguishes this from a wallet TOPUP- callback;
     # the order id itself (a UUID, so already globally unique) is the
     # entire remainder - no need for the extra random suffix TOPUP uses.
-    sp_reference = f"ORDERPAY-{order.id}"
+    # The "-M-" marker is how the callback later tells a mobile-initiated
+    # order apart from a web one - see shurjopay_callback and
+    # _complete_gateway_order below. ".startswith('ORDERPAY-')" still
+    # matches both forms, so is_order_payment detection is unaffected.
+    sp_reference = f"ORDERPAY-M-{order.id}" if req.mobile else f"ORDERPAY-{order.id}"
 
     try:
         pay_res = await ShurjoPayService.initiate_payment(
@@ -227,6 +239,65 @@ async def initiate_order_via_shurjopay(
     return {**pay_res, "order_id": order.id, "order_no": order.order_no}
 
 
+@router.post("/shurjopay/esim-topup-initiate")
+async def initiate_esim_topup_via_shurjopay(
+    esim_id: str,
+    req: TopupPurchaseRequest,
+    request: Request,
+    current_user: User = Depends(require_password_changed),
+    db: AsyncSession = Depends(get_db),
+):
+    """Pays for an eSIM data top-up via ShurjoPay instead of wallet balance
+    - mirrors initiate_order_via_shurjopay above: the EsimTopup row is
+    created PENDING now and the supplier is only ever called once the
+    gateway callback confirms payment (see complete_gateway_topup in
+    esim_topup_svc.py), never here."""
+    profile = (await db.execute(select(ESIMProfile).where(ESIMProfile.id == esim_id))).scalar_one_or_none()
+    order_for_product = (
+        await db.execute(select(Order).where(Order.id == profile.order_id))
+    ).scalar_one_or_none() if profile else None
+    # Same ownership rule as GET /esims/{id}/status (esims.py's _load) -
+    # beneficiary or buyer, and the same 404 (not 403) for anyone else so
+    # an eSIM id can't be probed for existence.
+    allowed = profile and order_for_product and current_user.id in (profile.beneficiary_id, order_for_product.buyer_id)
+    if not allowed:
+        raise HTTPException(status_code=404, detail="eSIM not found")
+
+    product = (
+        await db.execute(select(Product).where(Product.id == order_for_product.product_id))
+    ).scalar_one_or_none()
+    if not product:
+        raise HTTPException(status_code=404, detail="eSIM not found")
+
+    try:
+        topup = await esim_topup_svc.create_pending_gateway_topup(db, profile, product, req.package_code, current_user.id)
+    except esim_topup_svc.TopupNotAvailable as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    amount_bdt = await CurrencyService.convert(db, Decimal(str(topup.retail_price)), "BDT")
+    sp_reference = f"ESIMTOPUP-{topup.id}"
+
+    try:
+        pay_res = await ShurjoPayService.initiate_payment(
+            db, order_id=sp_reference,
+            amount_bdt=amount_bdt,
+            customer_name=current_user.full_name or current_user.username,
+            customer_email=current_user.email,
+            customer_phone=current_user.phone or "01700000000",
+            client_ip=request.client.host if request.client else "127.0.0.1"
+        )
+    except Exception as e:
+        await db.rollback()
+        raise HTTPException(status_code=502, detail=f"Could not start ShurjoPay checkout: {e}")
+
+    if not _checkout_url(pay_res):
+        await db.rollback()
+        _require_checkout_url(pay_res)
+
+    await db.commit()
+    return {**pay_res, "topup_id": topup.id}
+
+
 @router.get("/shurjopay/callback")
 async def shurjopay_callback(
     order_id: str = Query(...),
@@ -245,10 +316,16 @@ async def shurjopay_callback(
     unhandled and would have made every real top-up fail (order-not-found
     from ShurjoPay, or an AttributeError from treating the list as a dict).
     """
-    def _fail(reason: str, redirect_path: str = "/wallet", query_key: str = "topup") -> RedirectResponse:
+    def _fail(reason: str, redirect_path: str = "/wallet", query_key: str = "topup", mobile: bool = False) -> RedirectResponse:
         # query_key stays "topup" by default — the wallet page only reads
         # ?topup=..., not ?payment=...; the ORDERPAY branch below passes
         # query_key="payment" explicitly for its own /my-esims redirect.
+        # mobile=True (only ever passed once customer_order_id has been
+        # parsed and starts with "ORDERPAY-M-") sends the app's custom
+        # scheme instead of the web frontend - redirect_path is a web path
+        # and has no meaning there.
+        if mobile:
+            return RedirectResponse(f"{settings.MOBILE_APP_RETURN_SCHEME}?{query_key}=failed&reason={reason}", status_code=302)
         sep = "&" if "?" in redirect_path else "?"
         return RedirectResponse(f"{settings.FRONTEND_BASE_URL}{redirect_path}{sep}{query_key}=failed&reason={reason}", status_code=302)
 
@@ -264,16 +341,23 @@ async def shurjopay_callback(
     # customer_order_id's prefix can.
     customer_order_id = record.get("customer_order_id") or ""
     is_order_payment = customer_order_id.startswith("ORDERPAY-")
+    is_mobile_order = customer_order_id.startswith("ORDERPAY-M-")
+    is_esim_topup_payment = customer_order_id.startswith("ESIMTOPUP-")
 
     sp_code = record.get("sp_code")
     if str(sp_code) != "1000":
         await db.commit()
         if is_order_payment:
-            return _fail("not_paid", "/my-esims", "payment")
+            return _fail("not_paid", "/my-esims", "payment", mobile=is_mobile_order)
+        if is_esim_topup_payment:
+            return _fail("not_paid", "/my-esims", "topup")
         return _fail("not_paid")
 
     if is_order_payment:
-        return await _complete_gateway_order(db, customer_order_id, _fail)
+        return await _complete_gateway_order(db, customer_order_id, _fail, is_mobile_order)
+
+    if is_esim_topup_payment:
+        return await _complete_gateway_esim_topup(db, customer_order_id, _fail)
 
     if not customer_order_id.startswith("TOPUP-"):
         await db.commit()
@@ -353,13 +437,36 @@ async def shurjopay_ipn(request: Request, db: AsyncSession = Depends(get_db)):
     return {"status": "received", "order_id": order_id, "payment": "confirmed" if confirmed else "not_confirmed"}
 
 
-async def _complete_gateway_order(db: AsyncSession, customer_order_id: str, _fail) -> RedirectResponse:
+async def _complete_gateway_esim_topup(db: AsyncSession, customer_order_id: str, _fail) -> RedirectResponse:
+    """Completes a ShurjoPay-paid eSIM data top-up - hands off to
+    esim_topup_svc.complete_gateway_topup, which is where the actual
+    esim/topup supplier call happens (never here, and never at initiate
+    time - see create_pending_gateway_topup's own docstring)."""
+    topup_id = customer_order_id[len("ESIMTOPUP-"):]
+    topup = await esim_topup_svc.complete_gateway_topup(db, topup_id)
+    if not topup:
+        return _fail("unknown_topup", "/my-esims", "topup")
+
+    redirect_path = f"/my-esims/{topup.esim_profile_id}"
+    if topup.status == EsimTopupStatus.COMPLETED:
+        return RedirectResponse(f"{settings.FRONTEND_BASE_URL}{redirect_path}?topup=success", status_code=302)
+    return RedirectResponse(f"{settings.FRONTEND_BASE_URL}{redirect_path}?topup=failed", status_code=302)
+
+
+def _gateway_order_success_redirect(order_id: str, mobile: bool) -> RedirectResponse:
+    if mobile:
+        return RedirectResponse(f"{settings.MOBILE_APP_RETURN_SCHEME}?order={order_id}", status_code=302)
+    return RedirectResponse(f"{settings.FRONTEND_BASE_URL}/my-esims?order={order_id}", status_code=302)
+
+
+async def _complete_gateway_order(db: AsyncSession, customer_order_id: str, _fail, is_mobile: bool = False) -> RedirectResponse:
     """Completes a direct-gateway eSIM purchase (POST
     /payments/shurjopay/order-initiate) once ShurjoPay confirms payment.
     Hands off to the same background fulfil_order() the wallet checkout
     uses, so provisioning, refunds and the delivery email can't drift
     between the two payment methods."""
-    db_order_id = customer_order_id[len("ORDERPAY-"):]
+    prefix = "ORDERPAY-M-" if is_mobile else "ORDERPAY-"
+    db_order_id = customer_order_id[len(prefix):]
 
     # Row lock: the browser return and the IPN can arrive together for the
     # same payment. Without it both could read PENDING and start fulfilment
@@ -368,20 +475,20 @@ async def _complete_gateway_order(db: AsyncSession, customer_order_id: str, _fai
     order = res.scalar_one_or_none()
     if not order:
         await db.commit()
-        return _fail("unknown_order", "/my-esims", "payment")
+        return _fail("unknown_order", "/my-esims", "payment", mobile=is_mobile)
 
     if order.status != OrderStatus.PENDING:
         # Already handed off (a replayed callback) or otherwise not awaiting
         # payment - starting fulfilment again would duplicate the eSIM.
         # Redirect to the same polling view so a replay still shows status.
         await db.commit()
-        return RedirectResponse(f"{settings.FRONTEND_BASE_URL}/my-esims?order={order.id}", status_code=302)
+        return _gateway_order_success_redirect(order.id, is_mobile)
 
     p_res = await db.execute(select(Product).where(Product.id == order.product_id))
     product = p_res.scalar_one_or_none()
     if not product:
         await db.commit()
-        return _fail("product_no_longer_available", "/my-esims", "payment")
+        return _fail("product_no_longer_available", "/my-esims", "payment", mobile=is_mobile)
 
     # Payment is confirmed: hand off to background fulfilment and redirect
     # at once, rather than holding the customer's browser on a blank
@@ -393,4 +500,4 @@ async def _complete_gateway_order(db: AsyncSession, customer_order_id: str, _fai
     order.status = OrderStatus.PROCESSING
     await db.commit()
     start_fulfilment(order.id)
-    return RedirectResponse(f"{settings.FRONTEND_BASE_URL}/my-esims?order={order.id}", status_code=302)
+    return _gateway_order_success_redirect(order.id, is_mobile)

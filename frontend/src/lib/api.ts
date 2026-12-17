@@ -154,6 +154,32 @@ export const api = {
     return res.json();
   },
   closeTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/close`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // Guest chat (FR-C402/C403/C405) - no Authorization header; guest_token
+  // travels in the form body/query instead (docs/Architecture.md "Guest
+  // chat"). Same multipart-vs-JSON split as the authed calls above.
+  createGuestSession: () => fetchApi("/api/v1/support/guest/session", { method: "POST" }),
+  createGuestTicket: async (form: FormData) => {
+    const res = await fetch(`${API_BASE}/api/v1/support/guest/tickets`, { method: "POST", body: form });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Failed with status ${res.status}`);
+    return res.json();
+  },
+  replyAsGuest: async (ticketId: string, form: FormData) => {
+    const res = await fetch(`${API_BASE}/api/v1/support/guest/tickets/${ticketId}/messages`, { method: "POST", body: form });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Failed with status ${res.status}`);
+    return res.json();
+  },
+  getGuestTicket: (ticketId: string, guestToken: string) =>
+    fetchApi(`/api/v1/support/guest/tickets/${ticketId}?guest_token=${encodeURIComponent(guestToken)}`),
+  claimGuestTickets: (token: string, guestToken: string) => {
+    const form = new FormData();
+    form.append("guest_token", guestToken);
+    return fetch(`${API_BASE}/api/v1/support/guest/claim`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form,
+    }).then(async (res) => {
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Failed with status ${res.status}`);
+      return res.json();
+    });
+  },
   // Attachments are behind auth, so they're fetched as a blob and handed back
   // as an object URL - same approach as KYC documents.
   getSupportAttachmentUrl: async (token: string, url: string) => {
@@ -171,6 +197,16 @@ export const api = {
   },
   resolveTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/resolve`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
   assignTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/assign`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // FR-C511: the only way AI replying resumes once FR-C509/C510 silenced it.
+  resumeAiOnTicket: (token: string, id: string) => fetchApi(`/api/v1/support/tickets/${id}/ai-resume`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // FAQ articles (FR-C501) - admin-only CRUD, no embedding step.
+  getFaqArticles: (token: string) => fetchApi("/api/v1/admin/faq", { headers: { Authorization: `Bearer ${token}` } }),
+  createFaqArticle: (token: string, data: { title: string; body: string; tags?: string; is_active?: boolean }) =>
+    fetchApi("/api/v1/admin/faq", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
+  updateFaqArticle: (token: string, id: string, data: { title: string; body: string; tags?: string; is_active?: boolean }) =>
+    fetchApi(`/api/v1/admin/faq/${id}`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
+  deleteFaqArticle: (token: string, id: string) =>
+    fetchApi(`/api/v1/admin/faq/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
 
   // Referrals. Reward credit lands in the REWARD wallet: spendable on
   // eSIMs, never withdrawable.
@@ -202,6 +238,13 @@ export const api = {
   // share token rather than the eSIM id.
   getPublicEsimStatus: (shareToken: string) => fetchApi(`/api/v1/esims/public/${encodeURIComponent(shareToken)}`),
   refreshEsimStatus: (token: string, esimId: string) => fetchApi(`/api/v1/esims/${esimId}/refresh`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  // Adding data to an already-delivered eSIM - only ever has options for
+  // an eSIM Access eSIM; an empty list is the ordinary answer otherwise.
+  getTopupOptions: (token: string, esimId: string) => fetchApi(`/api/v1/esims/${esimId}/topup-options`, { headers: { Authorization: `Bearer ${token}` } }),
+  purchaseTopup: (token: string, esimId: string, packageCode: string) =>
+    fetchApi(`/api/v1/esims/${esimId}/topup`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ package_code: packageCode }) }),
+  initiateTopupGatewayPayment: (token: string, esimId: string, packageCode: string) =>
+    fetchApi(`/api/v1/payments/shurjopay/esim-topup-initiate?esim_id=${esimId}`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ package_code: packageCode }) }),
   getOrder: (token: string, orderId: string) => fetchApi(`/api/v1/orders/${orderId}`, { headers: { Authorization: `Bearer ${token}` } }),
   getResellerOrders: (token: string) => fetchApi("/api/v1/orders/reseller-orders", { headers: { Authorization: `Bearer ${token}` } }),
 
@@ -223,6 +266,18 @@ export const api = {
   // Admin
   getAdminStats: (token: string) => fetchApi("/api/v1/admin/stats", { headers: { Authorization: `Bearer ${token}` } }),
   syncCatalog: (token: string) => fetchApi("/api/v1/admin/catalog/sync", { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  syncEsimAccessCatalog: (token: string) => fetchApi("/api/v1/admin/catalog/sync-esimaccess", { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  getEsimAccessBalance: (token: string) => fetchApi("/api/v1/admin/esimaccess/balance", { headers: { Authorization: `Bearer ${token}` } }),
+  getEsimAccessWebhook: (token: string) => fetchApi("/api/v1/admin/esimaccess/webhook", { headers: { Authorization: `Bearer ${token}` } }),
+  setEsimAccessWebhook: (token: string, webhookUrl?: string) =>
+    fetchApi("/api/v1/admin/esimaccess/webhook", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ webhook_url: webhookUrl || null }) }),
+  // eSIM Access lifecycle actions - only meaningful for an esim.supplier === "esimaccess" eSIM.
+  suspendEsim: (token: string, esimId: string) => fetchApi(`/api/v1/admin/esims/${esimId}/suspend`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  unsuspendEsim: (token: string, esimId: string) => fetchApi(`/api/v1/admin/esims/${esimId}/unsuspend`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  revokeEsim: (token: string, esimId: string) => fetchApi(`/api/v1/admin/esims/${esimId}/revoke`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  cancelEsim: (token: string, esimId: string) => fetchApi(`/api/v1/admin/esims/${esimId}/cancel`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
+  sendEsimSms: (token: string, esimId: string, message: string) =>
+    fetchApi(`/api/v1/admin/esims/${esimId}/send-sms`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ message }) }),
   getMerchantQueue: (token: string) => fetchApi("/api/v1/admin/merchants/queue", { headers: { Authorization: `Bearer ${token}` } }),
   approveMerchant: (token: string, id: string) => fetchApi(`/api/v1/admin/merchants/${id}/approve`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
   updateMerchantCommission: (token: string, id: string, ratePct: number) => fetchApi(`/api/v1/admin/merchants/${id}/commission`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ rate_pct: ratePct }) }),
@@ -335,6 +390,23 @@ export const api = {
     fetchApi("/api/v1/admin/reports/test-identifiers", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ identifiers }) }),
   getAdminCountries: (token: string, search?: string) =>
     fetchApi(`/api/v1/admin/countries${search ? `?search=${encodeURIComponent(search)}` : ""}`, { headers: { Authorization: `Bearer ${token}` } }),
+  // FR-M01: null or "" clears the destination photo.
+  updateCountryImage: (token: string, countryId: number, imageUrl: string | null) =>
+    fetchApi(`/api/v1/admin/countries/${countryId}/image`, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ image_url: imageUrl }) }),
+  // Multipart, so not fetchApi (which sends JSON). The server compresses the
+  // photo (max 1600px, WebP, metadata stripped) before storing it.
+  uploadCountryImage: async (token: string, countryId: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(`${API_BASE}/api/v1/admin/countries/${countryId}/image/upload`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form,
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Upload failed with status ${res.status}`);
+    return res.json() as Promise<{
+      id: number; name_en: string; image_url: string;
+      original_bytes: number; stored_bytes: number; width: number; height: number;
+    }>;
+  },
   updatePopularDestinations: (token: string, countries: { id: number; is_popular: boolean; popular_order: number }[]) =>
     fetchApi("/api/v1/admin/countries/popular", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ countries }) }),
   getSupplierAccount: (token: string, refresh = false) => fetchApi(`/api/v1/admin/supplier/account${refresh ? "?refresh=true" : ""}`, { headers: { Authorization: `Bearer ${token}` } }),

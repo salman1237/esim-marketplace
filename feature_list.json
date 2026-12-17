@@ -1,0 +1,324 @@
+{
+  "_rules": [
+    "Autonomous (CLAUDE.md): pick active or first not_started, build, verify, commit+push to development, continue.",
+    "WIP = 1.",
+    "States: not_started -> active -> passing | blocked.",
+    "Only a passing verification command (proven to fail when reverted) moves an item to passing.",
+    "Order = build order. Backend transport (C101-C107) must land before any frontend item that depends on it.",
+    "FR-C4xx (guest chat) and FR-C5xx (AI/RAG assistant) added 2026-11-20 - see docs/Functional_Requirements.md secs H/I, docs/Architecture.md, DECISIONS.md. Build order: C401-C405 (guest backend) -> C406-C407 (guest frontend) -> C501-C505 (KB + retrieval) -> C506-C511 (AI reply + handoff) -> C512 (admin visibility).",
+    "2026-11-29: FR-C501-C505 simplified - no pgvector/kb_chunks/embedding model, plain keyword SQL against existing tables + a new faq_articles table instead. See DECISIONS.md. esim-db-beta's pgvector/pgvector:pg16 image swap (done) and the prod PR #8 (open, unmerged) are no longer required by this feature but are harmless/left as the user's call.",
+    "2026-12-08: FR-M01..M04 added for the mobile app's feedback round 1 (Triptel-flutter FR-F03/F06/F15 + FR-R23). Backend only; mirror each shipped endpoint into Triptel-flutter/docs/API.md. Build order M04 -> M03 -> M01 -> M02 (M02 touches checkout/money: ask before any real beta order)."
+  ],
+  "features": [
+    {
+      "id": "FR-C101",
+      "behavior": "SupportMessage gains message_type/shared_order_id/shared_product_id",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_model.py",
+      "state": "passing",
+      "evidence": "4/4 tests in backend/tests/test_support_chat_model.py pass; ON DELETE SET NULL behavior proven non-vacuous (removed ondelete, confirmed test fails, restored, confirmed passes); migration c3f7a2e81d94 applies cleanly on top of full history; 17/18 pre-existing tests/test_support.py tests pass (1 unrelated pre-existing env flake, same class confirmed during GET /catalog/featured work)."
+    },
+    {
+      "id": "FR-C102",
+      "behavior": "WS connection manager (register/unregister/broadcast, ticket + queue channels)",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_ws.py -k manager",
+      "state": "passing",
+      "evidence": "7/7 tests in backend/tests/test_support_chat_ws.py pass (pure in-process, fake-socket unit tests: ticket-channel fan-out, cross-ticket isolation, disconnect, dead-socket pruning, queue-channel fan-out, channel separation). Proven non-vacuous: broke broadcast_to_ticket (early return), confirmed exactly the 3 broadcast-dependent tests failed, restored, confirmed green again."
+    },
+    {
+      "id": "FR-C103",
+      "behavior": "WS /ws/support/tickets/{id}: token auth, ownership check, message/typing/ticket_status events",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_ws.py -k ticket_socket",
+      "state": "passing",
+      "evidence": "13/13 tests in backend/tests/test_support_chat_ws.py pass, including a real two-socket proof (two actual WebSocket connections via fastapi.testclient.TestClient, one sends typing, the other genuinely receives it, both directions). Ownership check proven non-vacuous (broke it, confirmed the rejection test failed, restored). Auth/ownership rejection tests (missing token, wrong user) pass with real close codes. CONFIRMED LIVE ON BETA 2026-11-18: connect/accept/reject all verified through the real Dokploy/Traefik proxy; a real end-to-end broadcast (register -> create ticket -> open wss://beta.triptel.co socket -> POST a reply -> receive it over the socket) succeeded. This closes the previously-open proxy-verification item - see FR-C105's evidence for the real delivery-gap bug this surfaced and fixed."
+    },
+    {
+      "id": "FR-C104",
+      "behavior": "WS /ws/support/queue: staff-only, ticket_updated events",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_ws.py -k queue_socket",
+      "state": "passing",
+      "evidence": "Covered by the same backend/tests/test_support_chat_ws.py run as FR-C103: staff-only queue channel auth/ownership (missing token, non-staff rejected; staff accepted) all pass with real TestClient WS connections. Broadcast-reaches-a-connected-queue-socket proof deferred to FR-C105, where the trigger (a real REST write) naturally runs on the same event loop as the WS connections through TestClient."
+    },
+    {
+      "id": "FR-C105",
+      "behavior": "post_message/create_ticket broadcast to ticket + queue channels after commit",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_ws.py -k broadcast",
+      "state": "passing",
+      "evidence": "16/16 tests in backend/tests/test_support_chat_ws.py pass (7 manager unit + 6 real-WS endpoint via TestClient + 3 broadcast via FakeWebSocket/async client). Non-vacuous: disabled both broadcast_message() calls in support.py, confirmed exactly the 3 broadcast tests failed, restored, reconfirmed green. Regression: 40/42 across test_support_chat_ws.py+test_support.py+test_admin.py; the 2 failures are the same pre-existing background-order-provisioning timing flake independently confirmed unrelated to this diff via git stash (fails identically with changes removed) on 3 separate occasions this session. 4 real bugs found and fixed while building this: (1) MissingGreenlet on message.attachments lazy-load inside broadcast_message - fixed with an explicit db.refresh(message, attribute_names=[\"attachments\"]); (2) WS endpoints held a DB session open for a connections entire lifetime, leaking idle-in-transaction sessions - fixed by scoping the session to just the connect-time auth check; (3) main.py lifespan fired real background scheduler jobs (order recovery, catalog sync) on every TestClient startup with no test-environment guard, eventually deadlocking schema resets - fixed with an ENVIRONMENT!=\"test\" guard; (4) TestClient.websocket_connect, when combined with a concurrent HTTP POST on the same portal thread, deadlocks non-deterministically on this Windows/anyio stack - worked around by proving FR-C105s broadcast wiring via FakeWebSocket + the normal async client fixture instead (real two-socket delivery over an actual connection is separately proven by FR-C103/C104s own TestClient tests, which never mix in a concurrent POST). **5th real bug found during live production verification, 2026-11-18, AFTER this was first marked passing - documented here rather than opening a new FR since it's a defect in this FR's own delivery, not new scope:** every real broadcast on beta silently failed with zero exceptions anywhere visible - WS connect/accept/reject all worked through the real Dokploy/Traefik proxy (confirmed via two live external test scripts and a third run from inside the backend container's own loopback, ruling out the proxy/network entirely), but no message ever reached a connected client. Root cause, found only after adding structured logging to ws_manager.py (commit e6d0123) and reading beta's own logs: serialize_message() passed message.created_at - a raw datetime - straight into websocket.send_json(), which uses plain json.dumps with no datetime encoder (unlike the REST response path, which goes through FastAPI's own encoder and never hit this); ConnectionManager's best-effort except-and-drop swallowed the TypeError on every single broadcast. Fixed (commit 7349a62) by serializing created_at to isoformat() before it reaches send_json, matching the pattern already used for last_message_at in the same function. Also fixed the test gap this exposed: FakeWebSocket.send_json previously just appended the raw dict without ever actually calling json.dumps, so the existing 16/16 passing suite could not have caught this class of bug - it now round-trips every payload through json.dumps/loads like Starlette's real send_json does; reran the full suite after the fix (29/30 locally against a disposable Postgres via Docker, same 1 pre-existing unrelated order-settling flake, 0 new failures) and separately proved true end-to-end delivery live against the real public beta.triptel.co domain (register -> create ticket -> open a real wss:// socket -> POST a reply -> receive it over the socket, verified via a throwaway script, succeeded)."
+    },
+    {
+      "id": "FR-C106",
+      "behavior": "Share an order or product in a message, ownership-checked",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_share.py",
+      "state": "passing",
+      "evidence": "7/7 tests in backend/tests/test_support_chat_share.py pass: a customer can share their own order (buyer or beneficiary), cannot share someone else's (400), staff can share any customer's order, anyone can share an active public product, an inactive product is rejected (400), a message cannot share both an order and a product at once (400), and a real FakeWebSocket on the ticket channel genuinely receives the shared_product summary in the broadcast payload. Non-vacuous: patched _check_shared_order to always-allow, confirmed exactly test_a_customer_cannot_share_someone_elses_order failed, restored, reconfirmed green. Regression: 40/41 across test_support_chat_share.py+test_support_chat_ws.py+test_support_chat_model.py+test_support.py; the 1 failure is the same pre-existing background-order-provisioning timing flake diagnosed as unrelated multiple times this session - this FR's own tests build the order row directly rather than through POST /orders/checkout, specifically to avoid depending on that unrelated flake's timing."
+    },
+    {
+      "id": "FR-C107",
+      "behavior": "serialize_message includes author_avatar_url",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_model.py -k avatar",
+      "state": "passing",
+      "evidence": "3/3 avatar tests in backend/tests/test_support_chat_model.py pass: author_avatar_url passes through straight from User.avatar_url for a customer message, is always null for a staff message (same anonymization as author->\"Support\"), and null stays null rather than a generated placeholder (Rules.md's Avatars section). Non-vacuous: monkeypatched the staff-hiding behavior away, confirmed exactly test_a_staff_messages_avatar_is_hidden_same_as_their_name failed, restored, reconfirmed green. Regression: 43/44 across test_support_chat_model.py+test_support_chat_ws.py+test_support_chat_share.py+test_support.py; the 1 failure is the same pre-existing background-order-provisioning timing flake diagnosed as unrelated multiple times this session."
+    },
+    {
+      "id": "FR-C201",
+      "behavior": "Floating chat button, global, unread badge",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean (no type errors, 23/23 static pages generated). ChatWidget mounted in layout.tsx next to Footer/MobileBottomNav. Verified against a real dev server (port 3005, avoiding the already-running instance on 3000): curl of the rendered home-page HTML contains aria-label=\"Chat with support\"; curl of /auth/login does not - confirming the global-except-auth-pages visibility rule actually holds, not just compiles. Unread badge reuses the existing api.getMyTickets() (no new backend endpoint), counting status==ANSWERED. Logged-out click redirects to /auth/login?next=<here>, same convention as PackageBrowser.tsx. Panel is a stub body + link to /support for now - FR-C202 replaces it with the real ticket-list/new-ticket content."
+    },
+    {
+      "id": "FR-C202",
+      "behavior": "Slide-over panel: ticket list / new ticket",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. The /support page's own ticket-list/new-ticket logic moved into components/support/TicketListAndCompose.tsx, reused by both /support (full page) and ChatWidget's panel (compact=true) - confirmed not duplicated: /support/page.tsx is now a 4-line wrapper, and its own bundle size dropped from 4.62kB to 1.31kB in the build output since the logic now lives in the shared chunk. Real dev server smoke check: / and /support both return 200 with no server errors; the floating button's aria-label is still present. onOpenTicket is parameterized (full nav on the page, close-panel-then-router.push in the widget) so FR-C203 can swap it to an in-place live thread without touching the shared list/compose logic."
+    },
+    {
+      "id": "FR-C203",
+      "behavior": "Slide-over panel: live thread via useSupportSocket, avatars, rich cards",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. useSupportSocket opens the exact WS protocol already proven end-to-end live on beta this session (see FR-C103/FR-C105's evidence); messages are deduped against the initial REST fetch, never trusting the socket alone. Thread extended with avatars (author_avatar_url, initials fallback) and ORDER_SHARE/PRODUCT_SHARE rich cards (degrading gracefully if the shared item was deleted) - this benefits the full /support/[id] page too, not just the panel. ChatWidget's panel now switches in-place between the ticket list and a live thread instead of navigating away. Real dev server smoke check: home and /support both return 200, no server errors. Not independently verified: a real end-to-end browser check of a live message actually rendering in the panel - no browser automation tool was available in this session; the underlying WS protocol itself was already proven live separately."
+    },
+    {
+      "id": "FR-C204",
+      "behavior": "Typing indicator UI, debounced outbound events",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. TypingDots renders aria-hidden (a separate aria-live region already announces it - Accessibility gate). ReplyBox's new onTyping callback is throttled client-side to at most once per ~2s of active typing. LiveTicketThread wires useSupportSocket's sendTyping through it and renders the dots on the correct side (staff left, customer right) whenever typingFrom is set. Not independently browser-verified for the same reason as FR-C203 (no browser automation tool in this session) - the underlying typing broadcast path (ticket_socket's receive loop -> broadcast_to_ticket_except) was already proven in FR-C103's own two-socket TestClient test."
+    },
+    {
+      "id": "FR-C205",
+      "behavior": "Share an order/package from the chat UI",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. SharePicker.tsx reuses existing fetches (api.getMyESIMs; api.getCountries/getCountryProducts, the same two calls /explore already makes) rather than a new search endpoint; selecting an item posts through the exact same POST /support/tickets/{id}/messages a text reply uses. GET /orders/my-esims gained order_id (orders.py) - purely additive, confirmed non-regressive by stashing just that file and rerunning a failing esim-status test: it failed identically either way, confirming the failure is the same pre-existing background-order-provisioning timing issue (this disposable test environment's checkout provisioning now appears to fail to settle within 10s on most runs, not just occasionally - worth a dedicated look sometime, but unrelated to this diff and already documented multiple times this session). Same no-browser-automation-tool caveat as FR-C203/FR-C204 for the picker's interactive behavior. **Real bug found live on beta after shipping, fixed same day (2026-11-18):** the share picker always sends body=\"\" when sharing with no extra text - Starlette's multipart parser treats an empty string for a required Form(...) field as the field being absent entirely, 422'ing before post_message's own validation ever ran. Fixed by giving body a Form(\"\") default on both ticket-creating and reply endpoints. New test test_sharing_a_package_with_no_extra_text_still_works, confirmed non-vacuous (fails identically with Form(...) restored), confirmed fixed live on beta with a fresh throwaway account."
+    },
+    {
+      "id": "FR-C206",
+      "behavior": "Reconnect with backoff + manual-refresh fallback",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. useSupportSocket reconnects on an unexpected close with exponential backoff (1s/2s/4s/8s/16s/30s cap), skipping retries entirely on the server's own 4401/4403 rejection codes (nothing a retry could fix). onReconnect fires only on an actual drop-then-reconnect and LiveTicketThread wires it to re-fetch the ticket, catching anything missed while disconnected - plus a visible 'Live updates paused' notice with a manual Refresh button while connected is false, never a hard error. This completes all 6 frontend widget FRs (FR-C201-C206). Same no-browser-automation-tool caveat as the other panel FRs for watching an actual drop/reconnect cycle happen live - the reasoning is otherwise directly inspectable from the code."
+    },
+    {
+      "id": "FR-C301",
+      "behavior": "Admin support queue subscribes to queue WS, live updates",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. useSupportQueueSocket subscribes to WS /ws/support/queue (same backoff-reconnect shape as FR-C206) and re-runs the existing GET /support/queue on every ticket_updated event, respecting whatever filter/search is active - not a patch-one-row shortcut. Real dev server smoke check: /admin returns 200, no server errors. Same no-browser-automation-tool caveat as the other WS-touching frontend FRs - the underlying ticket_updated broadcast itself was separately proven in FR-C105's own test."
+    },
+    {
+      "id": "FR-C302",
+      "behavior": "Staff reply uses the same live thread component (for_staff mode)",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "`npm run build` compiles clean. SupportTab.tsx's static one-ticket view (plain Thread/ReplyBox, no live updates) replaced with LiveTicketThread in a new forStaff mode - customer identity, assignment, and the Take it/Resolve actions the old view already had, reused not duplicated. onTicketChanged refreshes the admin's own queue list immediately after a reply/share/action, in addition to FR-C301's queue socket. This was the last of the original 15 chat FRs - all now passing."
+    },
+    {
+      "id": "FR-C401",
+      "behavior": "SupportTicket supports nullable user_id with guest_token/guest_email",
+      "verification": "cd backend && python -m pytest tests/test_guest_chat.py",
+      "state": "passing",
+      "evidence": "Migration a8d2c40f916e: support_tickets.user_id nullable, +guest_token (indexed, NOT unique - one guest can own many tickets, caught live when a unique constraint broke a 2nd ticket from the same guest_token), +guest_email, CheckConstraint ck_support_tickets_owner_xor enforcing exactly one owner. 7/7 tests/test_guest_chat.py pass."
+    },
+    {
+      "id": "FR-C402",
+      "behavior": "POST /support/guest/session issues a guest_token",
+      "verification": "cd backend && python -m pytest tests/test_guest_chat.py",
+      "state": "passing",
+      "evidence": "POST /support/guest/session mints a bare UUID, no DB row. Covered by every tests/test_guest_chat.py test (all go through it first)."
+    },
+    {
+      "id": "FR-C403",
+      "behavior": "Guest ticket create + reply endpoints, same validation/attachment logic as authed ones",
+      "verification": "cd backend && python -m pytest tests/test_guest_chat.py",
+      "state": "passing",
+      "evidence": "POST /support/guest/tickets + POST /support/guest/tickets/{id}/messages added to support.py, calling the same support_svc.create_ticket/post_message the authed endpoints use (author=None path) - not a forked copy. A guest can share a product but has no field to attempt an order share at all (test_a_guest_can_share_a_product_but_not_an_order). 5/5 tests/test_guest_chat.py pass."
+    },
+    {
+      "id": "FR-C404",
+      "behavior": "WS /ws/support/tickets/{id} accepts a guest_token for a guest-owned ticket",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_ws.py -k guest_token",
+      "state": "passing",
+      "evidence": "ws_support.py's _authorize_ticket tries JWT auth first, falls back to the same owns_ticket() guest check used by REST. Real two-socket proof: a guest's own token authenticates the ticket WS and staff watching the same ticket receives what the guest sends (test_ticket_socket_accepts_a_guest_token_for_its_own_ticket); a non-matching guest_token is rejected (test_ticket_socket_rejects_a_guest_token_for_someone_elses_ticket). Non-vacuous: broke owns_ticket's guest branch, confirmed both this test and test_a_guest_cannot_read_or_reply_to_someone_elses_ticket fail with the real IDs mismatched, restored, reconfirmed green. Also caught and fixed a real regression this work introduced in test_ticket_socket_rejects_a_missing_token (reordered the no-token check ahead of the ticket lookup). 18/18 tests/test_support_chat_ws.py pass."
+    },
+    {
+      "id": "FR-C405",
+      "behavior": "POST /support/guest/claim reassigns a guest_token's tickets to the logged-in user",
+      "verification": "cd backend && python -m pytest tests/test_guest_chat.py",
+      "state": "passing",
+      "evidence": "support_svc.claim_guest_tickets() reassigns every ticket a guest_token owns to the newly authed user in one pass, clears guest_token/guest_email; POST /support/guest/claim wires it up. Proven: claims only the guest's own tickets, doesn't touch tickets the account already owned (claimed=0), old guest_token 404s afterward. 2/2 relevant tests pass."
+    },
+    {
+      "id": "FR-C406",
+      "behavior": "FloatingChatButton works signed out - mints a guest session instead of redirecting to login",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "ChatWidget.tsx no longer redirects a signed-out visitor to login; mints/reuses a guest_token (lib/guestChat.ts) on open, resumes the one active guest ticket in this browser if any, else shows GuestTicketCompose.tsx (new). `npm run build` compiles clean (type-check + production build). Not manually verified in a browser this session - no browser tool was available; flagged honestly rather than claimed."
+    },
+    {
+      "id": "FR-C407",
+      "behavior": "Login/register success calls the claim endpoint when a guest_token exists in storage",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "login/register/Google sign-in all call claimGuestTicketsIfAny(token) right after storing the JWT - fire-and-forget, never blocks navigation on the support backend being reachable. `npm run build` compiles clean."
+    },
+    {
+      "id": "FR-C501",
+      "behavior": "faq_articles table (title/body/tags/is_active) + admin CRUD - no embedding",
+      "verification": "cd backend && python -m pytest tests/test_faq_articles.py",
+      "state": "passing",
+      "evidence": "faq_articles table (title/body/tags/is_active) via migration c1a9f3e52b07, no embedding step. Admin CRUD (GET/POST/PUT/DELETE /admin/faq) in admin.py, require_admin-gated. 2/2 tests/test_faq_articles.py pass."
+    },
+    {
+      "id": "FR-C502",
+      "behavior": "kb_svc.search_packages() - country (name/ISO/demonym) + filters + sorting, incl. regional packages covering the country",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
+      "state": "passing",
+      "evidence": "Superseded the keyword find_products() (2026-11-29, see FR-C513). 6 search tests in tests/test_kb_svc.py: by name, ISO code and demonym; regional packages after the country's own; price/data/validity/unlimited filters and sort; inactive never returned; unknown country -> error + did_you_mean."
+    },
+    {
+      "id": "FR-C503",
+      "behavior": "kb_svc.search_help() / find_faq() - any-keyword match over active faq_articles",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
+      "state": "passing",
+      "evidence": "kb_svc.find_faq() - same OR-keyword fix, matches faq_articles title/body/tags. Covered by tests/test_kb_svc.py."
+    },
+    {
+      "id": "FR-C504",
+      "behavior": "kb_svc.get_my_orders() / get_order() - the ticket owner's own orders with eSIM status and cached usage",
+      "verification": "cd backend && python -m pytest tests/test_kb_svc.py",
+      "state": "passing",
+      "evidence": "Replaced ticket_order_context() (2026-11-29). tests/test_kb_svc.py: guests get an error; only my own orders, newest first; get_order by order number (case-insensitive) with eSIM status/page; another customer's order looks like it doesn't exist."
+    },
+    {
+      "id": "FR-C505",
+      "behavior": "Context for the model: customer signed-in state, ticket subject, the ticket's linked order (ai_svc._context_message) - build_context() removed in favour of tools",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "build_context() keyword-stuffing removed (root cause of the reported 'no Bangladesh cards' bug - DECISIONS.md 2026-11-29). Context is now ai_svc._context_message + tool calls; covered by tests/test_ai_svc.py."
+    },
+    {
+      "id": "FR-C506",
+      "behavior": "ai_svc.reply() - Claude Haiku 5.5 call with retrieved context + recent thread",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "ai_svc.reply() - Azure OpenAI gpt-5-mini via httpx (no new SDK dependency), reasoning_effort=low, max_completion_tokens sized for the reasoning-token budget. Degrades to None (no AI reply) when not configured or on any call/parse failure - never a reply pretending to be grounded. Mocked-HTTP tests prove normal/guardrail/malformed-response paths."
+    },
+    {
+      "id": "FR-C507",
+      "behavior": "SupportMessage.sender_type (CUSTOMER/STAFF/AI), frontend AI-assistant badge",
+      "verification": "cd backend && python -m pytest tests/test_support_chat_model.py && cd ../frontend && npm run build",
+      "state": "passing",
+      "evidence": "SupportMessage.sender_type (CUSTOMER/STAFF/AI) via the same migration as FR-C501, additive alongside is_staff. serialize_message labels AI messages 'AI Assistant' and never reuses author_name. Frontend: distinct badge + 'support side' bubble placement (is_staff || sender_type===AI) - caught and fixed a real layout bug where AI replies would have rendered on the customer's own side, indistinguishable from their own messages. npm run build clean."
+    },
+    {
+      "id": "FR-C508",
+      "behavior": "Auto-reply trigger - new CUSTOMER message + ai_enabled + no prior STAFF message -> background AI reply, broadcast via FR-C105",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "ai_svc.maybe_auto_reply() wired into all 4 customer/guest write paths in support.py (create_ticket, reply [never on staff's own reply], create_guest_ticket, reply_as_guest). Gating (is_customer_message/ai_enabled) and the fresh-read re-check proven with mocked HTTP + a non-vacuous revert (removed the re-check, confirmed the disabled-ticket test fails, restored)."
+    },
+    {
+      "id": "FR-C509",
+      "behavior": "ai_enabled flips true->false permanently on the first STAFF message",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "post_message() flips ai_enabled false the moment resolved_sender_type is STAFF, same transaction. Non-vacuous: temporarily disabled the flip, confirmed test_first_staff_message_permanently_disables_ai fails, restored."
+    },
+    {
+      "id": "FR-C510",
+      "behavior": "Guardrail refusal (refund/cancel/dispute/order-status) posts canned handoff + sets ai_enabled=false immediately",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "ai_svc.reply()'s guardrail is enforced on the model's structured needs_human field, not its free text - a 'sure, I'll refund you now' reply text is overridden by HANDOFF_MESSAGE whenever needs_human is true. generate_and_post sets ai_enabled=false immediately on a refusal, before any staff reply."
+    },
+    {
+      "id": "FR-C511",
+      "behavior": "POST /support/tickets/{id}/ai-resume - staff-only manual hand-back to AI",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py",
+      "state": "passing",
+      "evidence": "POST /support/tickets/{id}/ai-resume, require_admin-gated - the only way ai_enabled goes false->true. Tested: customer gets 403, staff flips it back after a prior staff reply disabled it."
+    },
+    {
+      "id": "FR-C512",
+      "behavior": "Staff queue shows AI-handled vs human-handled, flags guardrail-triggered handoffs distinctly",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "SupportTab.tsx queue list shows an 'AI' badge per ai_enabled ticket; LiveTicketThread's forStaff mode shows 'AI-handled' or a 'Hand back to AI' button. FaqAdminPanel.tsx (new) for FR-C501's CRUD, toggled from the Support tab. npm run build clean."
+    },
+    {
+      "id": "FR-C513",
+      "behavior": "Tool-calling AI assistant: search_packages / get_my_orders / get_order / search_help, history, language, one run per ticket",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py tests/test_kb_svc.py",
+      "state": "passing",
+      "evidence": "17 tests in tests/test_ai_svc.py (mocked Azure, scripted tool turns) + 10 in tests/test_kb_svc.py. Non-vacuous: removed the ref allow-list -> test_reply_only_shows_ids_its_own_tools_returned and test_the_ai_can_never_show_another_customers_order both failed; restored. Second layer proven independently: with only the order allow-list removed, post_message's _check_ticket_owner_order still refused the stranger's order and the answer fell back to text. Real-model run (gpt-5-mini, seeded copy of the Bangladesh catalog, 13 scenarios): Bengali 'all packages' -> all 11 cards; '7 day trip' filters; follow-ups use earlier cards; 'latest order' -> order card, PROCESSING described as normal; data left from telemetry; 'installed but no internet' picks the ACTIVE eSIM; refund -> handoff; guest order question -> sign in; unknown country -> clarifying question. 5-8s with tool rounds."
+    },
+    {
+      "id": "FR-C514",
+      "behavior": "PRODUCT_LIST message type + support_message_products link table - up to 20 live package cards in one message",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py -k product_list",
+      "state": "passing",
+      "evidence": "Migration d4e8b1f07a39 (enum value via autocommit_block + link table). test_listing_a_destinations_packages_posts_one_message_with_every_card: one PRODUCT_LIST message, cards in order, country_slug set, currency EUR. thread_load_options() shared by every thread loader so the new relationship is always eager-loaded."
+    },
+    {
+      "id": "FR-C515",
+      "behavior": "Buy Now on every chat package card -> package page ?buy=1 starts the purchase flow; long lists fold to 5",
+      "verification": "cd frontend && npm run build",
+      "state": "passing",
+      "evidence": "TicketThread.tsx SharedProductCard + SharedProductList, LinkedText for URLs; usePackagePurchase handles ?buy=1 (single-package page only, signed-out goes through the existing login-then-resume path). npm run build clean. Not clicked through in a browser this session."
+    },
+    {
+      "id": "FR-C516",
+      "behavior": "AI order cards (up to 5) checked against the ticket's customer; AI answer -> ANSWERED, handoff -> OPEN",
+      "verification": "cd backend && python -m pytest tests/test_ai_svc.py -k order",
+      "state": "passing",
+      "evidence": "test_latest_order_question_posts_that_orders_card, test_show_me_my_orders_posts_a_card_per_order_text_on_the_first, test_the_ai_can_never_show_another_customers_order; handoff test asserts status OPEN + ai_enabled false; listing test asserts ANSWERED."
+    },
+    {
+      "id": "FR-M04",
+      "behavior": "Public GET /support/faq: active FaqArticle list with ?q= and ?tag=",
+      "verification": "cd backend && python -m pytest tests/test_support_faq_public.py",
+      "state": "passing",
+      "evidence": {
+        "commit": "ddb8692",
+        "beta_check": "GET https://beta.triptel.co/api/v1/support/faq -> 200 [] ; ?q=zzzz -> 200 [] ; ?tag=activation -> 200 [] (beta has no FAQ articles yet; the empty list is the real answer)",
+        "notes": "8/8 (tests/test_support_faq_public.py + test_faq_articles.py): empty -> [], active-only + title order + no auth, q over title/body/tag, exact tag (data != data-roaming), /admin/faq unchanged. Revert check: dropped the is_active filter -> 3 tests failed, restored byte-identical (cmp). Support/chat suites 89 passed, 1 known conftest-caused failure. Flutter: API.md documented, FR-R23 unblocked (triptel-flutter df5f3de)."
+      }
+    },
+    {
+      "id": "FR-M03",
+      "behavior": "KYC document_type (PASSPORT|NID|DRIVING_LICENSE|BIRTH_CERTIFICATE|OTHER) on submit, /kyc/me and admin review",
+      "verification": "cd backend && python -m pytest tests/test_kyc_document_type.py",
+      "state": "passing",
+      "evidence": {
+        "commit": "c34608b",
+        "beta_check": "throwaway account on beta: POST /kyc/submit document_type=LIBRARY_CARD -> 422 (enum error, nothing saved); no document_type -> 200, GET /kyc/me -> {\"submitted\":true,\"status\":\"PENDING\",\"document_type\":\"NID\",...}; resubmit document_type=PASSPORT -> 200, GET /kyc/me -> document_type \"PASSPORT\"",
+        "notes": "tests/test_kyc_document_type.py 9 (default NID, each of the 5 values, invalid 422, resubmit changes type, admin queue shows it) + test_kyc.py 4 pass. Revert check: dropped document_type on a new submission -> 5 failed, restored byte-identical. Migration e7b3a92c4d15 on a fresh DB with a pre-existing row: upgrade -> row reads NID; downgrade -1 -> column and enum type gone, row kept; upgrade again OK. Frontend build clean (admin queue 'Document' column). Support/chat suites 102 passed + 1 known conftest failure. Flutter: API.md section 11 + FR-F15b added (triptel-flutter e928217). Left on beta: one PENDING KYC submission from throwaway account kyccheck_*."
+      }
+    },
+    {
+      "id": "FR-M01",
+      "behavior": "Country.image_url (nullable) on CountryResponse + admin catalog editor field",
+      "verification": "cd backend && python -m pytest tests/test_country_image.py",
+      "state": "passing",
+      "evidence": {
+        "commit": "7aafe3a",
+        "beta_check": "GET https://beta.triptel.co/api/v1/catalog/countries?search=Bangladesh -> [{\"id\":18,\"iso2\":\"BD\",...,\"flag_url\":\"https://flagcdn.com/w80/bd.png\",\"image_url\":null,...,\"slug\":\"bangladesh\"}]; GET /catalog/destinations/bangladesh -> country.image_url null; PUT /admin/countries/50/image without auth -> 401. No photo set on beta (no admin credentials used; none invented).",
+        "notes": "tests/test_country_image.py 4/4: null by default in both endpoints, admin set -> both endpoints + admin list, clear via null/''/omitted, http/garbage/javascript: -> 422, non-admin 403, unknown country 404. Revert check: removed image_url from CountryResponse -> 3 failed, restored byte-identical. Migration f2c6d8a1b374 round-trip on a fresh DB with an existing country (stays null; down drops the column; up again OK). Frontend build clean (new Destination photos card). Catalog + support/chat suites 145 passed + 1 known conftest failure. Flutter: API.md section 3 + FR-F03 unblocked (triptel-flutter 02d5301, bd73874)."
+      }
+    },
+    {
+      "id": "FR-M02",
+      "behavior": "Day Pass any-days: GET /catalog/products/{id}/day-pass-quote?days=N + checkout days param priced server-side",
+      "verification": "cd backend && python -m pytest tests/test_day_pass_quote.py tests/test_esimaccess_checkout.py",
+      "state": "passing",
+      "evidence": {
+        "commit": "9a65b95",
+        "beta_check": "REAL ORDER (owner-approved, placed by the owner) ORD-20261208-B5118B, Turkey 500MB/Day P4PJDQ93V, days=1, customer paid EUR 0.86 for 0.49 GB: esim/order amount 2880 (published discounted price, 3000 x 0.96) -> 200006 'the batchOrder`s amount is wrong'; retry transactionId <order>-a2 amount 3000 (days x daily) -> success, orderNo B26120811040023; order COMPLETED, cost_amount 0.3000 recorded, eSIM profile delivered (iccid + LPA, RELEASED). Earlier quote checks: GET https://beta.triptel.co/api/v1/catalog/products/df4f5c5b-7152-4252-91b0-f623f44330b5/day-pass-quote?days=30 (\"Japan 3.42GB 7Days\") -> {\"product_id\":\"df4f5c5b-...\",\"days\":30,\"total_data_gb\":\"14.65\",\"retail_price\":\"36.90\",\"currency\":\"EUR\"}; days 1/4/5/9/10/19/20/29/365 -> 1.44/5.76/6.90/12.42/13.35/25.37/25.50/36.98/448.95 EUR (hand-checked: daily cost 1.20 x days x band x 1.25); days 0/366 -> 400 \"Choose between 1 and 365 days.\"; fixed-data row -> 400 \"This package isn't a Day Pass...\"; unknown id -> 404. All 152 Day Pass rows in JP/BD/TH/US/GB/AE quoted for their own days == their synced retail_price and data_amount_gb. POST /orders/checkout (throwaway account, EUR0 wallet): days 0 -> 400 range, fixed row days 10 -> 400, Day Pass days 30 -> 400 \"Insufficient wallet balance\" (priced, no order created). NOT YET DONE: one real supplier Day Pass order on beta (needs owner approval).",
+        "notes": "Re-verified after the 200006 failure of ORD-20261208-742202: confirmed live for 1 day that esim/order takes days x daily price, NOT the discounted payRatio price; >1 day not yet seen live (fallback tries discounted then undiscounted, both free if rejected). Customer prices still use the discounted cost (DECISIONS 2026-12-08). REOPENED 2026-12-08: the first real custom-days order on beta (ORD-20261208-742202, Japan 500MB/Day, 1 day) failed at eSIM Access with 200006 'the batchOrder`s amount is wrong' for amount 4800 (published discounted price) and was auto-refunded. Fix: Day Pass orders try the published discounted amount, then days x daily price, cheapest first, on 200006 only; order records what was paid (DECISIONS 2026-12-08). Needs ONE approved real order to confirm before passing. Earlier: tests/test_day_pass_quote.py 22/22 (products built by the real eSIM Access sync on a fake feed; independent band oracle; boundaries 1,4/5,9/10,19/20,29/30,365; 0/-1/366/1000 -> 400; quote(7/15) == synced rows; admin profit % respected; fixed-data, VivaPe, missing daily terms -> 400; inactive/unknown -> 404) + tests/test_esimaccess_checkout.py 22/22 (9 new: wallet + ShurjoPay charge == quote, cost_amount stored, out-of-range/fixed -> 400 with no debit, period_num=30 and amount_scaled reach the mocked adapter, My eSIMs/order show bought days/GB). Revert checks: provisioning period_num -> product's -> 1 failed; checkout charging listed price -> 2 failed; both restored byte-identical. Migration a3e9d5c71f28 up/down -1/up on esim_migrate OK. Related suites (37 files): 272 passed, 53 failed - all 53 within the known 94 conftest baseline, 0 new. Flutter: API.md sections 3 + 6 + FR-F06b added (triptel-flutter a791f9f, committed on main, not pushed)."
+      }
+    }
+  ]
+}

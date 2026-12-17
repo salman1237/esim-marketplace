@@ -16,10 +16,14 @@ from app.models.merchant import MerchantProfile
 from app.models.order import Order, OrderStatus, ESIMProfile, ESIMStatus
 from app.models.catalog import Product
 from app.models.commission_tier import CommissionTier
-from app.models.wallet import Wallet, WalletType, LedgerRefType
+from app.models.wallet import Wallet, WalletLedgerEntry, WalletType, LedgerRefType
 from app.services.ledger_svc import LedgerService
 from app.services import agent_svc, referral_svc
 from app.services.vivape_adapter import VivaPeAdapter
+from app.services.esimaccess_adapter import (
+    ORDER_AMOUNT_WRONG, ESIMAccessAdapter, ESIMAccessError, day_pass_order_amounts, decimal_to_scaled,
+    scaled_to_decimal,
+)
 from app.services.audit_svc import AuditService
 from app.core.logging import get_logger
 
@@ -156,6 +160,40 @@ async def resolve_beneficiary(
     return current_user.id, None
 
 
+def _parse_lpa_string(lpa: str) -> tuple[str | None, str | None]:
+    """A standard activation code is LPA:1$<smdp>$<matching_id>. Real
+    values live inside it; this is the one place that decomposes it,
+    shared by every supplier branch that receives a ready-made LPA string
+    rather than separate smdp/matching_id fields, so the two can't quietly
+    drift apart."""
+    parts = lpa.split("$")
+    if len(parts) == 3 and parts[0].upper().startswith("LPA:"):
+        return parts[1] or None, parts[2] or None
+    return None, None
+
+
+def _extract_esimaccess_details(entry: dict) -> dict | None:
+    """One entry from eSIM Access's esim/query obj.esimList[]. `ac` is the
+    full LPA string - confirmed live (2026-11-10, a real $0.30 test
+    purchase, refunded via esim/cancel) in exactly the LPA:1$<smdp>$<id>
+    shape _parse_lpa_string already handles, so no new parsing logic was
+    needed, only a new field name to read it from. Returns None for an
+    entry with no iccid/ac yet - esim/order is confirmed asynchronous
+    (it returns only orderNo/transactionId, never profile details), so an
+    empty/partial esimList is a normal "not ready yet" state, not an
+    error."""
+    if not isinstance(entry, dict) or not entry.get("iccid") or not entry.get("ac"):
+        return None
+    lpa = entry["ac"]
+    smdp, matching_id = _parse_lpa_string(lpa)
+    return {
+        "iccid": entry["iccid"],
+        "lpa": lpa,
+        "smdp": smdp,
+        "matching_id": matching_id,
+    }
+
+
 def _extract_esim_details(esim_data: dict) -> dict | None:
     """VivaPe proxies multiple underlying eSIM suppliers through the same
     get-esim-by-trx endpoint, and each returns a differently-shaped
@@ -184,12 +222,7 @@ def _extract_esim_details(esim_data: dict) -> dict | None:
     for candidate in (esim_order, esim_data):
         if isinstance(candidate, dict) and candidate.get("iccid") and candidate.get("qrcodeContent"):
             lpa = candidate["qrcodeContent"]
-            # Real values live inside the LPA itself (LPA:1$<smdp>$<id>);
-            # parse them out rather than storing fabricated placeholders.
-            smdp, matching_id = None, None
-            parts = lpa.split("$")
-            if len(parts) == 3 and parts[0].upper().startswith("LPA:"):
-                smdp, matching_id = parts[1] or None, parts[2] or None
+            smdp, matching_id = _parse_lpa_string(lpa)
             return {
                 "iccid": candidate["iccid"],
                 "lpa": lpa,
@@ -256,13 +289,42 @@ def _attach_profile(db: AsyncSession, order: Order, product: Product, beneficiar
         share_token=new_share_token(),
         # activated_at/expires_at are deliberately left unset: the plan's
         # validity starts when the customer installs the profile, not now.
-        # esim_telemetry_svc fills both in from VivaPe once that happens.
+        # esim_telemetry_svc fills both in from the supplier once that happens.
         # Setting them here dated a 3-day eSIM from the purchase, so anyone
         # who bought before their trip saw it as expired on arrival.
     )
     db.add(profile)
     order.status = OrderStatus.COMPLETED
     return profile
+
+
+async def _complete_esimaccess_from_order_no(db: AsyncSession, order: Order, product: Product) -> ESIMProfile | None:
+    """eSIM Access's half of complete_from_supplier_trx - recovery for an
+    order whose esim/order call already went through (external_trx_id holds
+    the orderNo) but whose delivery never finished. Queries by orderNo and
+    never calls create_order again, so a recovered order cannot be charged
+    twice.
+
+    Same reasoning as the polling loop in _provision_via_esimaccess: a
+    transient business error from query_esim (errorCode 200010 - "still
+    being allocated" - confirmed live, see that function's comment) is
+    "not ready yet", not a failure, and must raise EsimNotReadyYet like any
+    other inconclusive answer - never let it escape as a raw, unhandled
+    ESIMAccessError, which recover_stuck_orders has no reason to expect
+    from this path."""
+    try:
+        result = await ESIMAccessAdapter.query_esim(db, order_no=order.external_trx_id)
+    except ESIMAccessError as e:
+        raise EsimNotReadyYet(
+            f"order {order.order_no}: eSIM Access query not ready for orderNo {order.external_trx_id} ({e})"
+        ) from e
+    esim_list = (result or {}).get("esimList") or []
+    details = _extract_esimaccess_details(esim_list[0]) if esim_list else None
+    if details:
+        return _attach_profile(db, order, product, order.beneficiary_id, order.external_trx_id, details)
+    raise EsimNotReadyYet(
+        f"order {order.order_no}: no usable eSIM for eSIM Access orderNo {order.external_trx_id} yet"
+    )
 
 
 async def complete_from_supplier_trx(db: AsyncSession, order: Order, product: Product, actor_id: str, actor_role: str) -> ESIMProfile | None:
@@ -275,6 +337,9 @@ async def complete_from_supplier_trx(db: AsyncSession, order: Order, product: Pr
     only on a definitive answer (VivaPe responded but there's no usable
     eSIM); a network error propagates so the caller can retry later rather
     than refunding an eSIM that may well exist."""
+    if product.supplier_reference == "esimaccess":
+        return await _complete_esimaccess_from_order_no(db, order, product)
+
     esim_data = await VivaPeAdapter.get_esim_by_trx(db, order.external_trx_id)
     details = _extract_esim_details(esim_data)
     if details:
@@ -288,6 +353,144 @@ async def complete_from_supplier_trx(db: AsyncSession, order: Order, product: Pr
     raise EsimNotReadyYet(
         f"order {order.order_no}: no usable eSIM for trx {order.external_trx_id} yet"
     )
+
+
+async def _provision_via_esimaccess(db: AsyncSession, order: Order, product: Product, beneficiary_id: str, actor_id: str, actor_role: str) -> ESIMProfile | None:
+    """eSIM Access's half of provision_esim(). Structurally mirrors the
+    VivaPe branch (commit the supplier reference before polling, poll over
+    _ESIM_READY_POLL_DELAYS, never refund once the supplier has been asked
+    to charge us) but the specifics differ in ways confirmed live
+    (2026-11-10, a real $0.30 test purchase against packageCode PFRQ8FIBC,
+    refunded via esim/cancel afterwards) rather than assumed from docs:
+
+    - transaction_id is order.id itself, not a freshly generated string.
+      Unlike VivaPe (no idempotency key at all - see the big comment on the
+      VivaPe branch below about why that's dangerous), eSIM Access's
+      transactionId is designed to be reused on a retry of the same
+      request. Using order.id means every retry of THIS order (including
+      recover_stuck_orders re-entering this path) sends the identical
+      transactionId, which is what makes that protection actually apply
+      here instead of generating a fresh id and losing it.
+    - esim/order's response is confirmed to carry ONLY orderNo/
+      transactionId - never iccid/LPA - so there is no "found it
+      immediately" fast path to check before polling, unlike VivaPe's
+      occasional same-call answer. Every eSIM Access purchase polls
+      esim/query at least once.
+    - amount_scaled is derived from product.cost_price (kept in lockstep
+      with the live catalog by the sync job), not round-tripped from a
+      separate supplier-specific field the way VivaPe's
+      supplier_receiver_amount is - eSIM Access's own request shape takes
+      a real price, not an opaque supplier-defined quantity.
+    """
+    transaction_id = order.id
+    # FR-M02: a Day Pass bought for a chosen number of days sends THAT
+    # period and the cost priced for it at checkout (order.cost_amount,
+    # from catalog_parsing.day_pass_variant) - never the 7/15-day product
+    # row's own. Every other order is exactly as before.
+    if order.day_pass_days:
+        amount_scaled = decimal_to_scaled(Decimal(str(order.cost_amount)))
+        period_num = order.day_pass_days
+    else:
+        amount_scaled = decimal_to_scaled(Decimal(str(product.cost_price)))
+        period_num = product.supplier_period_num
+    # A Day Pass's order amount isn't confirmed yet (see
+    # day_pass_order_amounts): the published discounted price was rejected
+    # live with 200006 "amount is wrong". So try each candidate, cheapest
+    # first; a rejected amount issues no orderNo and costs nothing. Every
+    # other order sends its one amount exactly as before.
+    amounts = [amount_scaled]
+    if period_num is not None and product.supplier_daily_price_scaled:
+        amounts = list(day_pass_order_amounts(product.supplier_daily_price_scaled, period_num))
+    try:
+        order_obj = None
+        for attempt, amount in enumerate(amounts):
+            # The first attempt keeps order.id as transactionId, as before.
+            # A retry gets its own fixed id (same on every re-entry, so
+            # eSIM Access's idempotency still holds for it), because
+            # whether a rejected transactionId can be reused isn't known.
+            tid = transaction_id if attempt == 0 else f"{transaction_id}-a{attempt + 1}"
+            try:
+                order_obj = await ESIMAccessAdapter.create_order(
+                    db, transaction_id=tid, package_code=product.supplier_package_code,
+                    amount_scaled=amount, period_num=period_num,
+                )
+            except ESIMAccessError as e:
+                if e.error_code == ORDER_AMOUNT_WRONG and attempt + 1 < len(amounts):
+                    logger.warning(
+                        "esimaccess_day_pass_amount_rejected_trying_next",
+                        order_id=order.id, period_num=period_num, amount_scaled=amount,
+                        next_amount_scaled=amounts[attempt + 1],
+                    )
+                    continue
+                raise
+            if amount != amount_scaled:
+                # What we really paid, so profit reports and refunds use it.
+                logger.warning(
+                    "esimaccess_day_pass_amount_differs_from_quote",
+                    order_id=order.id, period_num=period_num, quoted_scaled=amount_scaled, paid_scaled=amount,
+                )
+                order.cost_amount = scaled_to_decimal(amount)
+            break
+        order_no = (order_obj or {}).get("orderNo")
+        if not order_no:
+            logger.warning(
+                "esimaccess_provisioning_failed_refunding_order",
+                order_id=order.id, esimaccess_response=order_obj,
+            )
+            await _refund_failed_order(db, order, actor_id, actor_role)
+            return None
+
+        # Durable BEFORE polling - esim/order has already charged us at this
+        # point (confirmed live: balance dropped immediately on order, and
+        # only came back on a later, separate esim/cancel call - the refund
+        # itself was not instant either). If the process dies now, recovery
+        # must re-query this orderNo, never call create_order a second time.
+        order.external_trx_id = str(order_no)
+        await db.commit()
+
+        for delay in _ESIM_READY_POLL_DELAYS:
+            if delay:
+                await asyncio.sleep(delay)
+            # Real, live bug (2026-11-10, a genuine customer purchase on
+            # beta, Bangladesh 1-day package): eSIM Access answers a query
+            # made before provisioning finishes with errorCode 200010 -
+            # "the batchOrder has been getting resource... success:[0]" -
+            # which call_api() correctly raises as ESIMAccessError (any
+            # non-success response is an error, not a value to guess at).
+            # But that is "not ready yet", not a failure - exactly the
+            # WorldMove/VivaPe "Transaction Pending" case this same file
+            # already has a hard rule for (see the big comment at the top
+            # of provision_esim's VivaPe branch: the supplier has already
+            # been asked to charge us, so an inconclusive answer must never
+            # trigger a refund). An earlier version let this exception
+            # propagate straight past the loop to the outer except below,
+            # refunding a real customer on the very first "still
+            # allocating" poll. Any error during polling - 200010 or
+            # anything else - is now treated the same as an empty esimList:
+            # not ready THIS attempt, keep polling, never a reason to
+            # refund an order the supplier has already been paid for.
+            try:
+                result = await ESIMAccessAdapter.query_esim(db, order_no=order_no)
+            except ESIMAccessError as e:
+                logger.info("esimaccess_query_not_ready_yet", order_id=order.id, order_no=order_no, error=str(e))
+                continue
+            esim_list = (result or {}).get("esimList") or []
+            details = _extract_esimaccess_details(esim_list[0]) if esim_list else None
+            if details:
+                return _attach_profile(db, order, product, beneficiary_id, order_no, details)
+
+        # Still nothing - but eSIM Access has already charged us, so this
+        # order must NOT be refunded here. Leaving it PROCESSING hands it to
+        # recover_stuck_orders, which re-queries this same orderNo (never
+        # buying again) - same reasoning as the VivaPe branch below, and the
+        # same real-money mistake it already cost this project once on a
+        # different supplier.
+        logger.info("esimaccess_esim_not_ready_leaving_for_recovery", order_id=order.id, order_no=order_no)
+        return None
+    except ESIMAccessError as e:
+        logger.warning("esimaccess_provisioning_failed_refunding_order", order_id=order.id, error=str(e))
+        await _refund_failed_order(db, order, actor_id, actor_role)
+        return None
 
 
 async def provision_esim(db: AsyncSession, order: Order, product: Product, beneficiary_id: str, actor_id: str, actor_role: str) -> ESIMProfile | None:
@@ -305,7 +508,14 @@ async def provision_esim(db: AsyncSession, order: Order, product: Product, benef
       recover_stuck_orders can re-fetch that same transaction. Refunding
       here is what bought and abandoned real eSIMs.
 
-    Returns None in both cases. Caller commits either way."""
+    Returns None in both cases. Caller commits either way.
+
+    eSIM Access products (product.supplier_reference == "esimaccess") take
+    a structurally similar but differently-detailed path - see
+    _provision_via_esimaccess for what's actually different and why."""
+    if product.supplier_reference == "esimaccess":
+        return await _provision_via_esimaccess(db, order, product, beneficiary_id, actor_id, actor_role)
+
     if product.supplier_product_id and product.supplier_receiver_amount is not None:
         try:
             # receiver_amount is NOT the price — confirmed against VivaPe's
@@ -367,7 +577,59 @@ async def provision_esim(db: AsyncSession, order: Order, product: Product, benef
 
 
 async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, actor_role: str) -> None:
-    """Marks `order` FAILED and refunds the full order amount — the same
+    """Marks `order` FAILED and refunds the full order amount (see _refund_order)."""
+    await _refund_order(
+        db, order, actor_id, actor_role, new_status=OrderStatus.FAILED,
+        cash_description=f"Refund: eSIM provisioning failed for order {order.order_no}",
+        reward_description=f"Refund to reward credit: order {order.order_no} failed",
+        action="ORDER_PROVISIONING_FAILED_REFUNDED",
+    )
+
+
+# Commission credits made when an order completes (distribute_commission).
+_COMMISSION_REF_TYPES = (LedgerRefType.COMMISSION_EARNED, LedgerRefType.AGENT_COMMISSION_EARNED)
+
+
+async def refund_cancelled_esim(db: AsyncSession, order: Order, *, source: str) -> bool:
+    """Refund the buyer when a never-installed eSIM is cancelled (owner's
+    rule, 2026-12-08): in the eSIM Access console, or by staff. eSIM Access
+    returns the wholesale cost to OUR balance; this returns what the
+    customer paid to theirs. The caller decides "never installed".
+
+    Only a COMPLETED order is refunded, and it becomes CANCELLED, so a
+    repeated cancel (webhook retries, a later refresh) does nothing. The
+    ledger credits also reuse the failed-order refund keys, so an order
+    can't be refunded twice by any path. Returns True if it refunded.
+
+    A merchant/agent commission already paid on the order is NOT reversed
+    (no reversal exists yet); it's logged and audited for staff to see.
+    A referral reward is reversed by the shared refund funnel."""
+    if order.status != OrderStatus.COMPLETED:
+        return False
+    commissions = (await db.execute(
+        select(func.count()).select_from(WalletLedgerEntry).where(
+            WalletLedgerEntry.reference_id == order.id,
+            WalletLedgerEntry.reference_type.in_(_COMMISSION_REF_TYPES),
+        )
+    )).scalar_one()
+    buyer = await db.get(User, order.buyer_id)
+    await _refund_order(
+        db, order, order.buyer_id, buyer.role.value if buyer else "SYSTEM", new_status=OrderStatus.CANCELLED,
+        cash_description=f"Refund: eSIM for order {order.order_no} was cancelled before it was installed",
+        reward_description=f"Refund to reward credit: eSIM for order {order.order_no} was cancelled",
+        action="ESIM_CANCELLED_REFUNDED",
+        extra={"source": source, "commission_entries_not_reversed": commissions},
+    )
+    if commissions:
+        logger.warning("esim_cancel_refund_commission_not_reversed", order_id=order.id, entries=commissions)
+    return True
+
+
+async def _refund_order(
+    db: AsyncSession, order: Order, actor_id: str, actor_role: str, *, new_status: OrderStatus,
+    cash_description: str, reward_description: str, action: str, extra: dict | None = None,
+) -> None:
+    """Sets `order` to `new_status` and refunds the full order amount — the same
     compensation regardless of whether the order was originally paid from the
     wallet (reverses the debit) or via ShurjoPay gateway (no prior debit to
     reverse, so this is the customer's only compensation since no
@@ -377,7 +639,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
     credit goes back to promo credit. Returning it all to the main wallet
     would quietly convert non-withdrawable reward credit into cash the
     customer could withdraw."""
-    order.status = OrderStatus.FAILED
+    order.status = new_status
 
     total = Decimal(str(order.total_amount))
     reward_part = min(Decimal(str(order.reward_amount_used or 0)), total)
@@ -389,7 +651,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
             db, reward_wallet.id, reward_part,
             LedgerRefType.REFUND,
             ref_id=order.id,
-            description=f"Refund to reward credit: order {order.order_no} failed",
+            description=reward_description,
             idempotency_key=f"order-refund-{order.id}-reward"
         )
 
@@ -403,7 +665,7 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
                 db, wallet.id, cash_part,
                 LedgerRefType.REFUND,
                 ref_id=order.id,
-                description=f"Refund: eSIM provisioning failed for order {order.order_no}",
+                description=cash_description,
                 idempotency_key=f"order-refund-{order.id}"
             )
 
@@ -413,10 +675,11 @@ async def _refund_failed_order(db: AsyncSession, order: Order, actor_id: str, ac
 
     await AuditService.log_action(
         db, actor_id=actor_id, actor_role=actor_role,
-        action="ORDER_PROVISIONING_FAILED_REFUNDED",
+        action=action,
         after_state={
             "order_id": order.id, "product_id": order.product_id,
             "refund_amount": str(order.total_amount), "refunded_to_reward_credit": str(reward_part),
+            **(extra or {}),
         }
     )
 

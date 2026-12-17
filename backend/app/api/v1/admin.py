@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import re
 import uuid
 import secrets
 import hashlib
@@ -20,7 +21,7 @@ from app.core.security import get_password_hash
 from app.models.user import User, UserRole, UserStatus
 from app.models.merchant import MerchantProfile, MerchantStatus
 from app.models.wallet import Wallet, WalletType, LedgerRefType
-from app.models.order import Order, ESIMProfile, OrderStatus, PaymentMethod
+from app.models.order import Order, ESIMProfile, ESIMStatus, OrderStatus, PaymentMethod
 from app.models.catalog import Country, Product
 from app.models.payment import ManualPaymentRequest, ManualPaymentStatus
 from app.models.settings import PlatformSetting, CurrencyRate, Language, Translation
@@ -33,6 +34,8 @@ from app.models.discount import DiscountCode, DiscountRedemption, DiscountScope,
 from app.models.referral import ReferralEvent, ReferralReward, ReferralRewardStatus
 from app.models.agent import AgentProfile, AgentStatus
 from app.models.agent_bonus import AgentBonusRequest, AgentBonusStatus
+from app.models.faq import FaqArticle
+from app.models.esim_telemetry import ESIMTelemetry
 from datetime import date as Date, datetime, timedelta, timezone
 from app.core.seed_translations import EN_TRANSLATIONS, flatten
 from app.schemas.settings import (
@@ -40,6 +43,7 @@ from app.schemas.settings import (
     LanguageCreateRequest, TranslationUpsertRequest, UpdatePaymentMethodsRequest, UpdateLegalDocumentRequest,
 )
 from app.services.ledger_svc import LedgerService
+from app.services import image_svc
 from app.services.payment_methods_svc import get_payment_methods, set_payment_methods
 from app.services.legal_content_svc import LEGAL_TITLES, get_legal_document, save_legal_document
 from app.services import (
@@ -59,15 +63,16 @@ from app.services.unused_esim_report_svc import (
 from app.services.shurjopay_svc import ShurjoPayService
 from app.services.pricing_svc import MAX_SELLING_PROFIT_PCT, get_selling_profit_pct, retail_price_for, set_selling_profit_pct
 from app.services.audit_svc import AuditService
-from app.services.catalog_sync_svc import sync_vivape_catalog
+from app.services.catalog_sync_svc import sync_vivape_catalog, sync_esimaccess_catalog
 from app.services.supplier_settings_svc import get_enabled_suppliers, serialize_all, set_enabled_suppliers, supplier_visible_filter
 from app.services.vivape_adapter import VivaPeAdapter
+from app.services.esimaccess_adapter import ESIMAccessAdapter, ESIMAccessError
 from app.services.currency_svc import CurrencyService
-from app.services.checkout_svc import provision_esim
+from app.services.checkout_svc import provision_esim, refund_cancelled_esim
 from app.services.email_svc import EmailService
 
 
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Optional
 from app.core.logging import get_logger
 
@@ -78,6 +83,9 @@ class ProductUpdateRequest(BaseModel):
     retail_price: Optional[float] = None
     is_active: Optional[bool] = None
     is_featured: Optional[bool] = None
+    # Picks the product GET /catalog/featured returns for the storefront's
+    # "Global" search-sheet card - see Product.is_storefront_highlight.
+    is_storefront_highlight: Optional[bool] = None
 
 class UserRoleUpdateRequest(BaseModel):
     role: UserRole
@@ -121,6 +129,10 @@ async def get_admin_stats(db: AsyncSession = Depends(get_db)):
 @router.post("/catalog/sync", dependencies=[Depends(require_admin)])
 async def sync_catalog_from_vivape(db: AsyncSession = Depends(get_db)):
     return await sync_vivape_catalog(db)
+
+@router.post("/catalog/sync-esimaccess", dependencies=[Depends(require_admin)])
+async def sync_catalog_from_esimaccess(db: AsyncSession = Depends(get_db)):
+    return await sync_esimaccess_catalog(db)
 
 # --- Merchant Approval Queue ---
 @router.get("/merchants/queue", dependencies=[Depends(require_admin)])
@@ -1326,6 +1338,202 @@ async def quick_esim_counts(db: AsyncSession = Depends(get_db)):
     return await esim_counts(db)
 
 
+# --- eSIM Access lifecycle actions (suspend/unsuspend/revoke/cancel/SMS) ---
+# and account-level balance/webhook registration. All confirmed against the
+# real partner console (console.esimaccess.com) on 2026-11-12: an In-Use
+# eSIM's own Action tab offers exactly Top Up / Suspend / Revoke; an
+# unused ("New") one additionally offers Cancel - matching the reference
+# doc's "cancel is unused/inactive only" note exactly.
+
+class EsimSendSmsRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+
+
+class EsimAccessWebhookRequest(BaseModel):
+    webhook_url: Optional[str] = None
+
+
+async def _load_esimaccess_profile(db: AsyncSession, esim_id: str) -> ESIMProfile:
+    profile = (await db.execute(select(ESIMProfile).where(ESIMProfile.id == esim_id))).scalar_one_or_none()
+    if not profile:
+        raise HTTPException(status_code=404, detail="eSIM not found")
+    order = (await db.execute(select(Order).where(Order.id == profile.order_id))).scalar_one_or_none()
+    product = (
+        await db.execute(select(Product).where(Product.id == order.product_id))
+    ).scalar_one_or_none() if order else None
+    if not product or product.supplier_reference != "esimaccess":
+        raise HTTPException(status_code=400, detail="This action is only available for eSIM Access eSIMs")
+    if not profile.iccid:
+        raise HTTPException(status_code=400, detail="This eSIM has no ICCID yet")
+    return profile
+
+
+async def _log_esimaccess_lifecycle_action(
+    db: AsyncSession, request: Request, admin_user: User, action: str, profile: ESIMProfile,
+) -> None:
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value, action=action,
+        after_state={"esim_id": profile.id, "iccid": profile.iccid},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+
+
+@router.post("/esims/{esim_id}/suspend", dependencies=[Depends(require_admin)])
+async def admin_suspend_esim(
+    esim_id: str, request: Request, admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    profile = await _load_esimaccess_profile(db, esim_id)
+    try:
+        await ESIMAccessAdapter.suspend_esim(db, iccid=profile.iccid)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if profile.status != ESIMStatus.SUSPENDED:
+        profile.status_before_suspend = profile.status
+    profile.status = ESIMStatus.SUSPENDED
+    await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_SUSPEND", profile)
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.post("/esims/{esim_id}/unsuspend", dependencies=[Depends(require_admin)])
+async def admin_unsuspend_esim(
+    esim_id: str, request: Request, admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    profile = await _load_esimaccess_profile(db, esim_id)
+    try:
+        await ESIMAccessAdapter.unsuspend_esim(db, iccid=profile.iccid)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # Back to what it was before the suspend (saved by admin_suspend_esim
+    # or by a telemetry sync). A profile suspended before that was saved
+    # gets ACTIVE, the closest meaning of "back in service".
+    profile.status = profile.status_before_suspend or ESIMStatus.ACTIVE
+    profile.status_before_suspend = None
+    await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_UNSUSPEND", profile)
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.post("/esims/{esim_id}/revoke", dependencies=[Depends(require_admin)])
+async def admin_revoke_esim(
+    esim_id: str, request: Request, admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    """Force-removes an ACTIVE eSIM - confirmed live (console's own label:
+    "Force remove an eSIM while in use (No refund)") not refundable, unlike
+    cancel below. Use for fraud/abuse/support escalations, never as a
+    cheaper alternative to cancel."""
+    profile = await _load_esimaccess_profile(db, esim_id)
+    try:
+        await ESIMAccessAdapter.revoke_esim(db, iccid=profile.iccid)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    profile.status = ESIMStatus.REVOKED
+    await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_REVOKE", profile)
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.post("/esims/{esim_id}/cancel", dependencies=[Depends(require_admin)])
+async def admin_cancel_esim(
+    esim_id: str, request: Request, admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    """Unused/inactive profile only - confirmed live (console's own label:
+    "Cancel and refund unused eSIM") refunds to the eSIM Access ACCOUNT
+    balance, not to this project's customer wallet - there is no customer
+    charge to reverse here since this project pays eSIM Access per order,
+    not per eSIM. Never call this on an in-use eSIM; eSIM Access itself
+    only shows this action for a "New" one."""
+    profile = await _load_esimaccess_profile(db, esim_id)
+    try:
+        await ESIMAccessAdapter.cancel_esim(db, iccid=profile.iccid)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    was_cancelled = profile.status == ESIMStatus.CANCELLED
+    profile.status = ESIMStatus.CANCELLED
+    await _log_esimaccess_lifecycle_action(db, request, admin_user, "ESIMACCESS_CANCEL", profile)
+    # Same rule as a cancel seen from the eSIM Access console (owner,
+    # 2026-12-08): the customer is refunded only if the eSIM never reached
+    # a phone, judged from the last live-status snapshot.
+    refunded = False
+    if not was_cancelled:
+        snapshot = (await db.execute(
+            select(ESIMTelemetry).where(ESIMTelemetry.esim_profile_id == profile.id)
+        )).scalar_one_or_none()
+        installed = bool(snapshot and snapshot.is_installed)
+        if esim_telemetry_svc.never_installed(
+            profile, was_installed=installed, is_installed=installed,
+            smdp_status=snapshot.smdp_status if snapshot else None,
+        ):
+            order = await db.get(Order, profile.order_id)
+            if order is not None:
+                refunded = await refund_cancelled_esim(db, order, source="admin_cancel")
+    await db.commit()
+    return {"status": "success", "customer_refunded": refunded}
+
+
+@router.post("/esims/{esim_id}/send-sms", dependencies=[Depends(require_admin)])
+async def admin_send_sms_to_esim(
+    esim_id: str, req: EsimSendSmsRequest, request: Request,
+    admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    profile = await _load_esimaccess_profile(db, esim_id)
+    try:
+        await ESIMAccessAdapter.send_sms(db, iccid=profile.iccid, message=req.message)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value, action="ESIMACCESS_SEND_SMS",
+        after_state={"esim_id": profile.id, "iccid": profile.iccid, "message_length": len(req.message)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.get("/esimaccess/balance", dependencies=[Depends(require_admin)])
+async def get_esimaccess_balance(db: AsyncSession = Depends(get_db)):
+    try:
+        balance = await ESIMAccessAdapter.get_balance(db)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"balance": str(balance), "currency": "USD"}
+
+
+@router.get("/esimaccess/webhook", dependencies=[Depends(require_admin)])
+async def get_esimaccess_webhook(db: AsyncSession = Depends(get_db)):
+    try:
+        result = await ESIMAccessAdapter.get_webhook_url(db)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"webhook_url": (result or {}).get("webhook")}
+
+
+@router.post("/esimaccess/webhook", dependencies=[Depends(require_admin)])
+async def set_esimaccess_webhook(
+    req: EsimAccessWebhookRequest, request: Request,
+    admin_user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    """Defaults to this project's own webhook receiver
+    (app/api/v1/esimaccess_webhook.py) under the public frontend domain,
+    which is how /api/v1/... is actually reverse-proxied in production -
+    an admin only needs to override this for a non-standard deployment."""
+    url = req.webhook_url or f"{settings.FRONTEND_BASE_URL}/api/v1/webhooks/esimaccess"
+    try:
+        await ESIMAccessAdapter.set_webhook_url(db, url)
+    except ESIMAccessError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="ESIMACCESS_SET_WEBHOOK", after_state={"webhook_url": url},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await db.commit()
+    return {"status": "success", "webhook_url": url}
+
+
 # --- Admin Reports: eSIMs VivaPe charged us for that no customer received ---
 
 _UNUSED_ESIM_COLUMNS = [
@@ -1507,6 +1715,7 @@ async def get_admin_catalog(
     country_iso: str | None = None,
     is_active: bool | None = None,
     featured_only: bool = False,
+    highlighted_only: bool = False,
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
@@ -1515,7 +1724,8 @@ async def get_admin_catalog(
     grew this from ~135 rows to thousands, so returning a flat newest-200
     slice was no longer a usable way for an admin to find one product.
     featured_only is the quick way to review every currently-recommended
-    pick across the whole catalog in one screen."""
+    pick across the whole catalog in one screen; highlighted_only is the
+    same for is_storefront_highlight (GET /catalog/featured's picks)."""
     limit = max(1, min(limit, 200))
     filters = []
     if q:
@@ -1527,6 +1737,8 @@ async def get_admin_catalog(
         filters.append(Product.is_active == is_active)
     if featured_only:
         filters.append(Product.is_featured == True)  # noqa: E712
+    if highlighted_only:
+        filters.append(Product.is_storefront_highlight == True)  # noqa: E712
 
     base = select(Product, Country).join(Country, Product.country_id == Country.id)
     if filters:
@@ -1559,8 +1771,11 @@ async def get_admin_catalog(
                 "retail_price": float(p.retail_price),
                 "currency": p.currency,
                 "supplier_reference": p.supplier_reference,
+                "coverage_networks": p.coverage_networks,
+                
                 "is_active": p.is_active,
                 "is_featured": p.is_featured,
+                "is_storefront_highlight": p.is_storefront_highlight,
             }
             for p, c in res.all()
         ],
@@ -1639,9 +1854,109 @@ async def list_admin_countries(search: Optional[str] = None, db: AsyncSession = 
     return {
         "countries": [
             {"id": c.id, "iso2": c.iso2, "name_en": c.name_en, "flag_url": c.flag_url,
+             "image_url": c.image_url,
              "is_popular": c.is_popular, "popular_order": c.popular_order}
             for c in countries
         ]
+    }
+
+
+class CountryImageRequest(BaseModel):
+    # FR-M01. null or "" clears it. https only: the storefront and the app
+    # are served over https, so an http image would be blocked or insecure.
+    image_url: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("image_url")
+    @classmethod
+    def _https_or_empty(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip()
+        if not v:
+            return None
+        if not v.lower().startswith("https://") or " " in v:
+            raise ValueError("Use a full https:// image URL, or leave it empty to remove the photo")
+        return v
+
+
+@router.put("/countries/{country_id}/image", dependencies=[Depends(require_admin)])
+async def update_country_image(
+    country_id: int,
+    req: CountryImageRequest,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """FR-M01: set or clear a destination's photo (Country.image_url). Same
+    gate as editing a product (PUT /catalog/{id}): storefront content, not
+    a platform-wide setting."""
+    country = (await db.execute(select(Country).where(Country.id == country_id))).scalar_one_or_none()
+    if not country:
+        raise HTTPException(status_code=404, detail="Country not found")
+    before = country.image_url
+    country.image_url = req.image_url
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="UPDATE_COUNTRY_IMAGE",
+        before_state={"country_id": country.id, "image_url": before},
+        after_state={"country_id": country.id, "image_url": country.image_url},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent")
+    )
+    await db.commit()
+    return {"id": country.id, "name_en": country.name_en, "image_url": country.image_url}
+
+
+DESTINATION_IMAGE_DIR = Path(settings.UPLOADS_DIR) / "destinations"
+
+
+@router.post("/countries/{country_id}/image/upload", dependencies=[Depends(require_admin)])
+async def upload_country_image(
+    country_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    admin_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """FR-M01: upload a destination photo instead of pasting a URL. The
+    file is always compressed (image_svc.compress_photo: upright, metadata
+    stripped, max 1600px, WebP) before it is stored. It is served from the
+    public uploads mount, and image_url is stored as a full https URL on
+    this site, the same shape a pasted URL has, so clients need nothing
+    new. A replaced photo's old file stays on disk: nothing is deleted."""
+    country = (await db.execute(select(Country).where(Country.id == country_id))).scalar_one_or_none()
+    if not country:
+        raise HTTPException(status_code=404, detail="Country not found")
+
+    raw = await file.read(image_svc.MAX_INPUT_BYTES + 1)
+    try:
+        photo = image_svc.compress_photo(raw)
+    except image_svc.ImageRejected as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    DESTINATION_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^a-z0-9-]", "", (country.iso2 or "").lower()) or "destination"
+    filename = f"{stem}-{uuid.uuid4().hex}.webp"
+    (DESTINATION_IMAGE_DIR / filename).write_bytes(photo.data)
+    url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/api/v1/uploads/destinations/{filename}"
+
+    before = country.image_url
+    country.image_url = url
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="UPLOAD_COUNTRY_IMAGE",
+        before_state={"country_id": country.id, "image_url": before},
+        after_state={
+            "country_id": country.id, "image_url": url,
+            "original_bytes": photo.original_bytes, "stored_bytes": len(photo.data),
+            "width": photo.width, "height": photo.height,
+        },
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent")
+    )
+    await db.commit()
+    return {
+        "id": country.id, "name_en": country.name_en, "image_url": url,
+        "original_bytes": photo.original_bytes, "stored_bytes": len(photo.data),
+        "width": photo.width, "height": photo.height,
     }
 
 
@@ -1704,23 +2019,34 @@ async def update_product(
     if not p:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    before = {"retail_price": float(p.retail_price), "is_active": p.is_active, "is_featured": p.is_featured}
+    before = {
+        "retail_price": float(p.retail_price), "is_active": p.is_active,
+        "is_featured": p.is_featured, "is_storefront_highlight": p.is_storefront_highlight,
+    }
     if req.retail_price is not None:
         p.retail_price = Decimal(str(req.retail_price))
     if req.is_active is not None:
         p.is_active = req.is_active
     if req.is_featured is not None:
         p.is_featured = req.is_featured
+    if req.is_storefront_highlight is not None:
+        p.is_storefront_highlight = req.is_storefront_highlight
 
     await AuditService.log_action(
         db, actor_id=admin_user.id, actor_role=admin_user.role.value,
         action="UPDATE_CATALOG_PRODUCT", before_state=before,
-        after_state={"product_id": p.id, "retail_price": float(p.retail_price), "is_active": p.is_active, "is_featured": p.is_featured},
+        after_state={
+            "product_id": p.id, "retail_price": float(p.retail_price), "is_active": p.is_active,
+            "is_featured": p.is_featured, "is_storefront_highlight": p.is_storefront_highlight,
+        },
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent")
     )
     await db.commit()
-    return {"status": "success", "product_id": p.id, "is_featured": p.is_featured}
+    return {
+        "status": "success", "product_id": p.id,
+        "is_featured": p.is_featured, "is_storefront_highlight": p.is_storefront_highlight,
+    }
 
 # --- Pricing: global selling profit % ---
 
@@ -2315,6 +2641,7 @@ async def get_kyc_queue(db: AsyncSession = Depends(get_db)):
             "username": u.username,
             "email": u.email,
             "nid_number": s.nid_number,
+            "document_type": s.document_type.value,
             "status": s.status.value,
             "rejection_reason": s.rejection_reason,
             "has_back_document": s.document_back_filename is not None,
@@ -3528,3 +3855,65 @@ async def update_notification_settings(
     )
     await db.commit()
     return {"status": "success", "system_notice_email": change["after"]}
+
+
+# --- FAQ articles (FR-C501) - plain staff-authored content the AI
+# assistant's keyword lookup searches (kb_svc.find_faq). No audit log
+# here unlike discount codes/system email above - this is editorial
+# content, not a money- or security-sensitive setting. ---
+
+def _serialize_faq(article: FaqArticle) -> dict:
+    return {
+        "id": article.id,
+        "title": article.title,
+        "body": article.body,
+        "tags": article.tags or "",
+        "is_active": article.is_active,
+        "updated_at": article.updated_at,
+    }
+
+
+class FaqArticleRequest(BaseModel):
+    title: str = Field(..., min_length=3, max_length=200)
+    body: str = Field(..., min_length=1)
+    tags: str = ""
+    is_active: bool = True
+
+
+@router.get("/faq", dependencies=[Depends(require_admin)])
+async def list_faq_articles(db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(FaqArticle).order_by(FaqArticle.updated_at.desc()))).scalars().all()
+    return [_serialize_faq(a) for a in rows]
+
+
+@router.post("/faq", dependencies=[Depends(require_admin)])
+async def create_faq_article(req: FaqArticleRequest, db: AsyncSession = Depends(get_db)):
+    article = FaqArticle(title=req.title.strip(), body=req.body.strip(), tags=req.tags.strip(), is_active=req.is_active)
+    db.add(article)
+    await db.commit()
+    await db.refresh(article)
+    return _serialize_faq(article)
+
+
+@router.put("/faq/{article_id}", dependencies=[Depends(require_admin)])
+async def update_faq_article(article_id: str, req: FaqArticleRequest, db: AsyncSession = Depends(get_db)):
+    article = (await db.execute(select(FaqArticle).where(FaqArticle.id == article_id))).scalar_one_or_none()
+    if not article:
+        raise HTTPException(status_code=404, detail="FAQ article not found")
+    article.title = req.title.strip()
+    article.body = req.body.strip()
+    article.tags = req.tags.strip()
+    article.is_active = req.is_active
+    await db.commit()
+    await db.refresh(article)
+    return _serialize_faq(article)
+
+
+@router.delete("/faq/{article_id}", dependencies=[Depends(require_admin)])
+async def delete_faq_article(article_id: str, db: AsyncSession = Depends(get_db)):
+    article = (await db.execute(select(FaqArticle).where(FaqArticle.id == article_id))).scalar_one_or_none()
+    if not article:
+        raise HTTPException(status_code=404, detail="FAQ article not found")
+    await db.delete(article)
+    await db.commit()
+    return {"status": "success"}

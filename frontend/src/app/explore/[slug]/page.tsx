@@ -2,26 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ShieldCheck, Wifi, Zap } from "lucide-react";
-import { API_BASE } from "@/lib/api";
 import PackageBrowser from "@/components/explore/PackageBrowser";
 import FromPrice from "@/components/explore/FromPrice";
-
-type Destination = { country: any; products: any[] };
-
-// Shareable per-country page: /explore/bangladesh or /explore/bd. Rendered
-// on the server so the link previews properly when someone sends it on
-// WhatsApp, and revalidated like the rest of the catalog.
-async function fetchDestination(slug: string): Promise<Destination | null> {
-  try {
-    const res = await fetch(`${API_BASE}/api/v1/catalog/destinations/${encodeURIComponent(slug)}`, {
-      next: { revalidate: 300 },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
+import { fetchDestination } from "@/lib/destinations";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;

@@ -17,8 +17,9 @@ from app.models.agent import AgentProfile, AgentStatus
 from app.models.agent_bonus import AgentBonusRequest, AgentBonusStatus
 from app.models.esim_telemetry import ESIMTelemetry
 from app.models.support import (
-    SupportTicket, SupportMessage, SupportAttachment, TicketStatus, TicketCategory,
+    SupportTicket, SupportMessage, SupportAttachment, TicketStatus, TicketCategory, MessageType, SenderType,
 )
+from app.models.faq import FaqArticle
 
 __all__ = [
     "User", "UserRole", "UserStatus",
@@ -39,5 +40,6 @@ __all__ = [
     "AgentProfile", "AgentStatus",
     "AgentBonusRequest", "AgentBonusStatus",
     "ESIMTelemetry",
-    "SupportTicket", "SupportMessage", "SupportAttachment", "TicketStatus", "TicketCategory"
+    "SupportTicket", "SupportMessage", "SupportAttachment", "TicketStatus", "TicketCategory", "MessageType", "SenderType",
+    "FaqArticle",
 ]

@@ -12,12 +12,28 @@ class KYCStatus(str, enum.Enum):
     REJECTED = "REJECTED"
 
 
+class KYCDocumentType(str, enum.Enum):
+    """FR-M03. Which document the customer uploaded. Defaults to NID: every
+    submission before this field existed was an NID, and older app builds
+    that never send it are still submitting one."""
+    PASSPORT = "PASSPORT"
+    NID = "NID"
+    DRIVING_LICENSE = "DRIVING_LICENSE"
+    BIRTH_CERTIFICATE = "BIRTH_CERTIFICATE"
+    OTHER = "OTHER"
+
+
 class KYCSubmission(Base):
     __tablename__ = "kyc_submissions"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    # Kept its name for API compatibility; since FR-M03 it holds the number
+    # of whichever document `document_type` says was uploaded.
     nid_number = Column(String(100), nullable=False)
+    document_type = Column(
+        Enum(KYCDocumentType), default=KYCDocumentType.NID, server_default="NID", nullable=False,
+    )
     # Filenames only (not full paths, not public URLs) - resolved against
     # settings.KYC_UPLOADS_DIR by the authenticated document endpoint.
     # Deliberately not served by the public /api/v1/uploads static mount

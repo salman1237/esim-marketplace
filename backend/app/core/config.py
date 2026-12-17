@@ -26,6 +26,16 @@ class Settings(BaseSettings):
     VIVAPE_EMAIL: str = os.getenv("VIVAPE_EMAIL", "dev-only-not-a-real-account@example.com")
     VIVAPE_PASSWORD: str = os.getenv("VIVAPE_PASSWORD", "dev-only-not-a-real-password")
     VIVAPE_CURRENCY: str = "EUR"
+
+    # Upstream Supplier: eSIM Access API — see backend/docs/
+    # esimaccess_integration_reference.md for the full integration notes.
+    # Same no-real-default pattern as VIVAPE above: the adapter isn't built
+    # yet, so nothing reads these in production yet either — not added to
+    # the production boot guard below until it is, to avoid breaking a
+    # deploy over credentials for a feature that isn't live.
+    ESIMACCESS_BASE_URL: str = os.getenv("ESIMACCESS_BASE_URL", "https://api.esimaccess.com/api/v1/open")
+    ESIMACCESS_ACCESS_CODE: str = os.getenv("ESIMACCESS_ACCESS_CODE", "dev-only-not-a-real-access-code")
+    ESIMACCESS_SECRET_KEY: str = os.getenv("ESIMACCESS_SECRET_KEY", "dev-only-not-a-real-secret-key")
     # VivaPe's eSIM diagnostics endpoints pass the upstream carrier's own
     # timestamps through as naive strings, with no offset to read. This is the
     # zone those are assumed to be in; anything that DOES carry an offset
@@ -56,6 +66,14 @@ class Settings(BaseSettings):
     # Where GET /payments/shurjopay/callback redirects the browser after
     # processing — the frontend's own origin, not this API's.
     FRONTEND_BASE_URL: str = os.getenv("FRONTEND_BASE_URL", "https://triptel.co")
+
+    # The mobile app's custom URL scheme for the ShurjoPay hosted-checkout
+    # hand-off (docs/Architecture.md in Triptel-MobileApp -> "Payment",
+    # option 1: expo-web-browser's openAuthSessionAsync watches for a
+    # redirect to this exact URL). Matches "scheme": "triptel" in the
+    # mobile app's app.json. Only used when an order was initiated with
+    # mobile=true on POST /payments/shurjopay/order-initiate.
+    MOBILE_APP_RETURN_SCHEME: str = os.getenv("MOBILE_APP_RETURN_SCHEME", "triptel://payment-callback")
 
     # Sign in with Google - the OAuth 2.0 *Web* client ID from Google Cloud
     # Console (project "triptel", authorized origin https://triptel.co). Not a
@@ -123,6 +141,19 @@ class Settings(BaseSettings):
     # Exchange rates are stored as "1 BASE_CURRENCY = X".
     BASE_CURRENCY: str = "EUR"
     DEFAULT_CURRENCY: str = "EUR"
+
+    # AI assistant on support chat (FR-C506) - Azure OpenAI, the user's
+    # own existing resource, not a new Anthropic/OpenAI account. Same
+    # "deliberately optional" pattern as SMTP above: an unconfigured key
+    # means ai_svc just skips the auto-reply (ticket waits on staff
+    # normally - Non_Functional_Requirements.md), never a failed request.
+    AZURE_OPENAI_API_KEY: str = os.getenv("AZURE_OPENAI_API_KEY", "")
+    AZURE_OPENAI_ENDPOINT: str = os.getenv("AZURE_OPENAI_ENDPOINT", "")
+    AZURE_OPENAI_CHAT_DEPLOYMENT: str = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-5-mini")
+
+    @property
+    def azure_openai_configured(self) -> bool:
+        return bool(self.AZURE_OPENAI_API_KEY and self.AZURE_OPENAI_ENDPOINT)
 
     # CORS: comma-separated list of allowed origins. Never combine a "*"
     # wildcard with allow_credentials=True (browsers reject it, and any

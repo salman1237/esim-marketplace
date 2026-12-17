@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Boolean, DateTime, Enum, ForeignKey, Numeric, Text
+from sqlalchemy import Column, String, Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, Text
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 import enum
@@ -30,6 +30,14 @@ class Order(Base):
     # Supplier cost of the product at the moment of purchase, so the sales
     # report's profit stays true after later cost or profit % changes.
     cost_amount = Column(Numeric(18, 4), nullable=True)
+    # FR-M02: set only when a Day Pass was bought for a customer-chosen
+    # number of days. The order's product row is the package's 7- or 15-day
+    # variant, so these - not the product's own validity/data - are what
+    # was actually bought, and what provisioning sends eSIM Access
+    # (periodNum, with cost_amount above as the price). NULL = the product
+    # exactly as listed (unchanged behaviour).
+    day_pass_days = Column(Integer, nullable=True)
+    day_pass_total_gb = Column(Numeric(10, 2), nullable=True)
     currency = Column(String(10), default="EUR")
     # A discount code applied at checkout. total_amount above is already net
     # of it - this is kept so the sales report can separate "we sold cheaper"
@@ -76,6 +84,14 @@ class ESIMStatus(str, enum.Enum):
     INSTALLED = "INSTALLED"
     ACTIVE = "ACTIVE"
     EXPIRED = "EXPIRED"
+    # eSIM Access only. Set by the admin lifecycle actions in admin.py
+    # (esim/suspend, esim/unsuspend, esim/revoke, esim/cancel), and by
+    # telemetry (webhook or refresh) when eSIM Access itself reports the
+    # eSIM cancelled/revoked/suspended/expired - e.g. after an action in
+    # the eSIM Access console (esim_telemetry_svc.sync_profile_status).
+    SUSPENDED = "SUSPENDED"
+    REVOKED = "REVOKED"
+    CANCELLED = "CANCELLED"
 
 class ESIMProfile(Base):
     __tablename__ = "esim_profiles"
@@ -91,6 +107,10 @@ class ESIMProfile(Base):
     matching_id = Column(String(100), nullable=True)
     supplier_reference = Column(String(100), nullable=True)
     status = Column(Enum(ESIMStatus), default=ESIMStatus.ALLOCATED, nullable=False)
+    # What the profile was before it became SUSPENDED (by an admin, or seen
+    # in eSIM Access's own status - e.g. suspended from their console), so
+    # un-suspending restores it instead of guessing. NULL when not suspended.
+    status_before_suspend = Column(Enum(ESIMStatus), nullable=True)
     is_mock_fallback = Column(Boolean, default=False)
     # Public tracking link, sent in the delivery email. 128 bits of entropy,
     # deliberately NOT the profile id: VivaPe's own status page is keyed on a
@@ -114,3 +134,52 @@ class ESIMProfile(Base):
 
     order = relationship("Order", back_populates="esim_profile")
     telemetry = relationship("ESIMTelemetry", uselist=False, back_populates="esim_profile", cascade="all, delete-orphan")
+
+
+class EsimTopupStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class EsimTopup(Base):
+    """Adding data to an ALREADY-DELIVERED eSIM - a wholly separate flow
+    from buying one (Order/ESIMProfile above). No VivaPe equivalent exists
+    (VivaPe has no top-up capability at all); currently only possible for
+    supplier_reference == "esimaccess", since that's the only supplier
+    whose API offers esim/topup (see esim_topup_svc.py).
+
+    Unlike Order's provisioning, eSIM Access's own docs don't describe
+    esim/topup as asynchronous - no orderNo to poll, just a success/fail
+    response. The WALLET path charges and calls the supplier in one
+    request; the SHURJOPAY path (same two-step shape as Order's gateway
+    path) creates this row PENDING, redirects to checkout, and only calls
+    the supplier once the gateway callback confirms payment - still never
+    left PROCESSING across multiple polls the way an Order can be."""
+    __tablename__ = "esim_topups"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    esim_profile_id = Column(String(36), ForeignKey("esim_profiles.id"), nullable=False, index=True)
+    buyer_id = Column(String(36), ForeignKey("users.id"), nullable=False, index=True)
+    payment_method = Column(Enum(PaymentMethod), default=PaymentMethod.WALLET, nullable=False)
+    # eSIM Access's own TOPUP_* packageCode, scoped to the base package by
+    # esim/package/list?type=TOPUP - never shared with Product.supplier_package_code,
+    # which is a wholly separate catalog namespace (see catalog_parsing.py).
+    package_code = Column(String(100), nullable=False)
+    title = Column(String(150), nullable=False)
+    data_amount_gb = Column(Numeric(8, 2), nullable=False)
+    validity_days = Column(Integer, nullable=False)
+    cost_price = Column(Numeric(18, 4), nullable=False)
+    retail_price = Column(Numeric(18, 4), nullable=False)
+    currency = Column(String(3), nullable=False)
+    status = Column(Enum(EsimTopupStatus), default=EsimTopupStatus.PENDING, nullable=False)
+    # Same role as Order.reward_amount_used - how much of retail_price came
+    # from non-withdrawable reward credit, so a failed top-up's refund
+    # returns to the wallet that actually paid it.
+    reward_amount_used = Column(Numeric(18, 4), default=0, nullable=False)
+    # The transactionId sent to esim/topup - this record's own id, mirroring
+    # how checkout_svc.py's eSIM Access branch reuses order.id so a retry of
+    # the SAME attempt is naturally idempotent on eSIM Access's side.
+    external_trx_id = Column(String(50), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    completed_at = Column(DateTime(timezone=True), nullable=True)
