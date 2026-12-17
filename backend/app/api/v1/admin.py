@@ -64,7 +64,7 @@ from app.services.shurjopay_svc import ShurjoPayService
 from app.services.pricing_svc import MAX_SELLING_PROFIT_PCT, get_selling_profit_pct, retail_price_for, set_selling_profit_pct
 from app.services.audit_svc import AuditService
 from app.services.catalog_sync_svc import sync_vivape_catalog, sync_esimaccess_catalog
-from app.services.supplier_settings_svc import get_enabled_suppliers, serialize_all, set_enabled_suppliers, supplier_visible_filter
+from app.services.supplier_settings_svc import any_vivape_supplier_enabled, get_enabled_suppliers, serialize_all, set_enabled_suppliers, supplier_visible_filter
 from app.services.vivape_adapter import VivaPeAdapter
 from app.services.esimaccess_adapter import ESIMAccessAdapter, ESIMAccessError
 from app.services.currency_svc import CurrencyService
@@ -3527,11 +3527,62 @@ _SUPPLIER_BALANCE_CACHE: dict = {"at": 0.0, "value": None}
 SUPPLIER_BALANCE_TTL = 300.0
 # Under this many EUR, the console warns. Roughly a handful of eSIMs.
 SUPPLIER_BALANCE_WARN_BELOW = Decimal("25.00")
+# eSIM Access reports its balance in USD; same rough "a handful of eSIMs"
+# floor, in that currency (display only - nothing stored).
+_ESIMACCESS_BALANCE_CACHE: dict = {"at": 0.0, "value": None}
+
+
+def _short_supplier_error(e) -> str:
+    """One readable line for the console. A supplier outage often answers
+    with a whole HTML error page (VivaPe's 503 did, and the overview card
+    printed all of it): keep the message, drop the page, cap the length."""
+    msg = str(e)
+    page = re.search(r"<\s*(!doctype|html)", msg, re.IGNORECASE)
+    if page:
+        msg = msg[: page.start()].rstrip(" -:") + " (HTML error page)"
+    return " ".join(msg.split())[:200]
+
+
+async def _esimaccess_account(refresh: bool, db: AsyncSession) -> dict:
+    import time as _time
+
+    cache = _ESIMACCESS_BALANCE_CACHE
+    if cache["value"] and not refresh and (_time.time() - cache["at"]) < SUPPLIER_BALANCE_TTL:
+        return {**cache["value"], "cached": True}
+    try:
+        balance = await ESIMAccessAdapter.get_balance(db)
+    except Exception as e:
+        logger.warning("supplier_account_fetch_failed", supplier="esimaccess", error=_short_supplier_error(e))
+        if cache["value"]:
+            return {**cache["value"], "cached": True, "error": _short_supplier_error(e)}
+        raise HTTPException(status_code=502, detail=f"Could not reach eSIM Access: {_short_supplier_error(e)}")
+    payload = {
+        "supplier": "esimaccess",
+        "supplier_label": "eSIM Access",
+        "account": None,
+        "supplier_id": None,
+        "balance": _cents(balance),
+        "currency": "USD",
+        "wallets": [],
+        "low_balance": balance < SUPPLIER_BALANCE_WARN_BELOW,
+        "warn_below": _cents(SUPPLIER_BALANCE_WARN_BELOW),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "cached": False,
+    }
+    cache.update(at=_time.time(), value=payload)
+    return payload
 
 
 @router.get("/supplier/account", dependencies=[Depends(require_admin)])
 async def get_supplier_account(refresh: bool = False, db: AsyncSession = Depends(get_db)):
+    """The balance of the supplier purchases actually draw from: VivaPe
+    while any VivaPe wholesaler is enabled, otherwise eSIM Access (prod
+    since the 2026-12-18 wipe - asking a disabled, down VivaPe here is what
+    filled the overview with its 503 page)."""
     import time as _time
+
+    if not await any_vivape_supplier_enabled(db):
+        return await _esimaccess_account(refresh, db)
 
     fresh = (_time.time() - _SUPPLIER_BALANCE_CACHE["at"]) < SUPPLIER_BALANCE_TTL
     if fresh and not refresh and _SUPPLIER_BALANCE_CACHE["value"]:
@@ -3540,11 +3591,11 @@ async def get_supplier_account(refresh: bool = False, db: AsyncSession = Depends
     try:
         raw = await VivaPeAdapter.get_account_profile(db)
     except Exception as e:
-        logger.warning("supplier_account_fetch_failed", error=str(e))
+        logger.warning("supplier_account_fetch_failed", supplier="vivape", error=_short_supplier_error(e))
         stale = _SUPPLIER_BALANCE_CACHE["value"]
         if stale:
-            return {**stale, "cached": True, "error": str(e)[:200]}
-        raise HTTPException(status_code=502, detail=f"Could not reach the supplier: {e}")
+            return {**stale, "cached": True, "error": _short_supplier_error(e)}
+        raise HTTPException(status_code=502, detail=f"Could not reach VivaPe: {_short_supplier_error(e)}")
 
     data = raw.get("data") if isinstance(raw, dict) else None
     if not isinstance(data, dict):
@@ -3552,6 +3603,8 @@ async def get_supplier_account(refresh: bool = False, db: AsyncSession = Depends
 
     balance = Decimal(str(data.get("balance") or 0))
     payload = {
+        "supplier": "vivape",
+        "supplier_label": "VivaPe",
         "account": data.get("email"),
         "name": data.get("name"),
         "supplier_id": data.get("vivape_id"),
