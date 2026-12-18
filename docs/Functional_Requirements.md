@@ -264,3 +264,24 @@ then unblock the matching Flutter FR.
   Inactive articles are never returned. Tests: active-only, search, empty
   list. *Unblocks Flutter FR-R23.*
 
+
+## L. eSIM adapter orders (added 2026-12-18)
+Source: the user's 2026-12-18 update list for the mobile app ("If doesn't
+support he will be asked for ordering an Adapter (order place via website,
+email, Whatsapp, call button)" / "When someone orders an adapter we will get
+new order in (website, email)"). Mobile side: Triptel-flutter FR-G07.
+
+- **FR-A01 Adapter orders.** `POST /adapter-orders` (public; a valid user
+  bearer token links the order to the account) takes name, phone, optional
+  email, delivery address, quantity 1-10, optional note and `source`
+  (`APP`/`WEB`). It stores an `adapter_orders` row (`ADP-XXXXXX`, status
+  `NEW`) and emails the team (the system notice box, BCC'd as always). A
+  signed-in customer also gets a confirmation at their account email; a
+  guest's typed-in address is never emailed (public endpoint, no mail relay).
+  Rate limit 5/hour per client, in memory (single-instance containers).
+  Staff see and update orders (`NEW` → `CONFIRMED` → `SHIPPED` →
+  `DELIVERED`, or `CANCELLED`, plus a staff note) in the admin console's
+  "Adapter Orders" tab via `GET/PATCH /admin/adapter-orders`. The website's
+  `/adapter` page has the same order form plus WhatsApp / Call / Email
+  links. **No price or payment**: none exists for the adapter in the
+  system, so staff confirm it with the customer by phone.

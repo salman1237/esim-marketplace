@@ -267,3 +267,31 @@ def transaction(*, order_no: str, buyer: str, product: str, amount: str, currenc
         ],
         highlight=f"{amount} {currency}", highlight_label="Sale value",
     )
+
+
+def adapter_ordered(
+    *, order_no: str, full_name: str, phone: str, email: Optional[str], address: str,
+    quantity: int, note: Optional[str], source: str, customer_email: Optional[str],
+) -> None:
+    """FR-A01: a customer asked for the Triptel eSIM adapter. The team gets
+    the details (the system notice box, BCC'd like every email); a signed-in
+    customer also gets a confirmation at their account address. A guest's
+    typed-in address is not emailed: this endpoint is public, and it must
+    not become a way to send Triptel mail to any address."""
+    rows = [
+        ("Order", order_no), ("Name", full_name), ("Phone", phone), ("Email", email or "—"),
+        ("Delivery address", address), ("Quantity", str(quantity)), ("Note", note or "—"),
+        ("Ordered from", "Triptel app" if source == "APP" else "Website"), ("When", _when()),
+    ]
+    notify_background(
+        to=customer_email,
+        subject=f"eSIM adapter order {order_no}",
+        title="We've got your eSIM adapter order",
+        intro=(
+            f"Thanks, {full_name}. Our team will contact you on {phone} to confirm the "
+            "price and delivery of your Triptel eSIM adapter."
+        ),
+        rows=rows,
+        highlight=order_no, highlight_label="Your order number",
+        system_intro=f"New eSIM adapter order from {full_name}. Contact them to confirm price and delivery.",
+    )

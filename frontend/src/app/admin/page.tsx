@@ -22,6 +22,7 @@ import SupportTab from "@/components/admin/SupportTab";
 import SalesReportTab from "@/components/admin/SalesReportTab";
 import FinanceTab from "@/components/admin/FinanceTab";
 import WithdrawalsTab from "@/components/admin/WithdrawalsTab";
+import AdapterOrdersTab from "@/components/admin/AdapterOrdersTab";
 import DiscountsTab from "@/components/admin/DiscountsTab";
 import ReferralsTab from "@/components/admin/ReferralsTab";
 import AgentsTab from "@/components/admin/AgentsTab";
@@ -42,7 +43,7 @@ const KYC_DOCUMENT_LABEL: Record<string, string> = {
   OTHER: "Other document",
 };
 
-type TabId = "overview" | "orders" | "unused-esims" | "catalog" | "users" | "merchants" | "payments" | "withdrawals" | "discounts" | "referrals" | "agents" | "branding" | "translations" | "logs" | "kyc" | "customer-wallet" | "sales" | "finance" | "support";
+type TabId = "overview" | "orders" | "unused-esims" | "catalog" | "users" | "merchants" | "payments" | "withdrawals" | "discounts" | "referrals" | "agents" | "branding" | "translations" | "logs" | "kyc" | "customer-wallet" | "sales" | "finance" | "support" | "adapter-orders";
 
 export default function AdminConsolePage() {
   const { formatPrice, languages: appLanguages } = useAppSettings();
@@ -122,6 +123,7 @@ export default function AdminConsolePage() {
   // Kept here rather than inside WithdrawalsTab so the sidebar badge is right
   // before the tab has ever been opened.
   const [pendingWithdrawals, setPendingWithdrawals] = useState(0);
+  const [newAdapterOrders, setNewAdapterOrders] = useState(0);
   const [pendingAgents, setPendingAgents] = useState(0);
   const [openTickets, setOpenTickets] = useState(0);
 
@@ -150,6 +152,7 @@ export default function AdminConsolePage() {
     api.getSupplierLogs(token).then(setSupplierLogs).catch(console.error);
     api.getAdminWithdrawals(token, "PENDING").then((rows) => setPendingWithdrawals(rows.length)).catch(console.error);
     api.getAdminAgents(token, "PENDING").then((rows) => setPendingAgents(rows.length)).catch(console.error);
+    api.getAdminAdapterOrders(token).then((r) => setNewAdapterOrders(r.new_count ?? 0)).catch(console.error);
     api.getSupportQueue(token, { status: "OPEN" }).then((r) => setOpenTickets(r.counts?.OPEN ?? 0)).catch(console.error);
     api.getAdminOrders(token).then(setAllOrders).catch(console.error);
     loadCatalog(token, { offset: 0 });
@@ -712,6 +715,7 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
           { id: "payments", label: `Manual Deposits (${payments.filter(p => p.status === "PENDING").length})` },
           { id: "withdrawals", label: `Withdrawals (${pendingWithdrawals})` },
           { id: "orders", label: "Orders" },
+          { id: "adapter-orders", label: `Adapter Orders (${newAdapterOrders})` },
           { id: "unused-esims", label: "Unused eSIMs" },
           { id: "catalog", label: "Catalog" },
           { id: "sales", label: "Sales & Profit" },
@@ -1232,6 +1236,7 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
       {/* Tab: Sales & Profit report */}
       {activeTab === "sales" && <SalesReportTab />}
       {activeTab === "finance" && <FinanceTab />}
+      {activeTab === "adapter-orders" && <AdapterOrdersTab onCountChange={setNewAdapterOrders} />}
       {activeTab === "withdrawals" && <WithdrawalsTab isSuperAdmin={isSuperAdmin} onCountChange={setPendingWithdrawals} />}
       {activeTab === "discounts" && <DiscountsTab />}
       {activeTab === "referrals" && <ReferralsTab isSuperAdmin={isSuperAdmin} />}
