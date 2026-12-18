@@ -1,6 +1,20 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-18 — Support-chat AI enabled on production (PR #15)
+- Reported from the phone: a chat on triptel.co got no answer. Cause: the
+  AI assistant had never been configured for production; only
+  `docker-compose.beta.yml` passed the `AZURE_OPENAI_*` settings, and
+  production's Dokploy env had none.
+- Fix: `docker-compose.yml` passes the three settings (61c53fb); the values
+  were copied from `esim-stack-beta` to `esim-stack` through the Dokploy API
+  (18 existing settings preserved, values checked equal to beta, never
+  printed). Merged PR #15 (25db53b).
+- Verified: container has all three, `azure_openai_configured = True`; on the
+  phone a production chat got the AI reply with Thailand plan cards.
+- Open: the uvicorn access log prints each support WebSocket's `?token=`
+  JWT in full (pre-existing); worth redacting in a separate fix.
+
 ## 2026-12-18 — FR-A01 eSIM adapter orders; PR #14 to production
 - For the Flutter app's FR-G07 (adapter ordering) after the user's request
   ("when someone orders an adapter we will get new order in website, email").
