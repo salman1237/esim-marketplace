@@ -113,8 +113,14 @@ router = APIRouter(prefix="/admin", tags=["Admin & Super Admin"])
 @router.get("/stats", dependencies=[Depends(require_admin)])
 async def get_admin_stats(db: AsyncSession = Depends(get_db)):
     users_count = await db.scalar(select(func.count(User.id)))
-    orders_count = await db.scalar(select(func.count(Order.id)))
-    revenue = await db.scalar(select(func.sum(Order.total_amount)))
+    # Successful sales only. An order row exists from the moment checkout
+    # opens the payment page, so counting every row put abandoned ShurjoPay
+    # checkouts in the revenue: on 2026-12-18 the card read ৳1754.04 when
+    # not one taka had been paid. COMPLETED = paid and the eSIM delivered;
+    # a failed or cancelled order was refunded and is no revenue either.
+    completed = Order.status == OrderStatus.COMPLETED
+    orders_count = await db.scalar(select(func.count(Order.id)).where(completed))
+    revenue = await db.scalar(select(func.sum(Order.total_amount)).where(completed))
     esims_count = await db.scalar(select(func.count(ESIMProfile.id)))
 
     return {
@@ -3874,6 +3880,9 @@ async def send_test_email(
             ("Blind copy", settings.NOTICE_BCC_EMAIL or "none"),
         ],
         footnote="Triggered by hand from the admin console.",
+        # The admin is told the outcome right now; a silent re-send minutes
+        # later would contradict the "failed" they were just shown.
+        retry=False,
     )
     if sent:
         return {

@@ -47,7 +47,17 @@ async def search_esims(
         .limit(limit)
     )
 
-    if query and query.strip():
+    searching = bool(query and query.strip())
+    if not status and not searching:
+        # The unsearched list on the dashboard is successful sales only. An
+        # order row exists from the moment checkout opens the payment page,
+        # so abandoned checkouts filled it with PENDING / "no eSIM" rows
+        # (owner's request, 2026-12-18). A search still matches every
+        # status: "I paid and got nothing" is exactly the customer support
+        # has to be able to find, whatever state their order is stuck in.
+        stmt = stmt.where(Order.status == OrderStatus.COMPLETED)
+
+    if searching:
         term = f"%{query.strip()}%"
         stmt = stmt.where(
             or_(
