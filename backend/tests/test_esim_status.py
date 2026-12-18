@@ -458,6 +458,50 @@ async def test_supplier_outage_falls_back_to_the_cached_balance(client, db_sessi
     assert "down" in res.json()["error"]
 
 
+async def test_with_vivape_disabled_the_card_shows_the_esim_access_balance(client, db_session, promote_role):
+    """Prod since the 2026-12-18 wipe: only eSIM Access enabled. The card
+    must show the balance purchases actually draw from, and never ask the
+    disabled (and down) VivaPe."""
+    import app.api.v1.admin as admin_module
+    from app.services.supplier_settings_svc import get_enabled_suppliers, set_enabled_suppliers
+
+    admin = await register_and_login(client, "supplieradmin3")
+    await promote_role(admin["user_id"], "SUPER_ADMIN")
+    previous = await get_enabled_suppliers(db_session)
+    admin_module._ESIMACCESS_BALANCE_CACHE.update(at=0.0, value=None)
+    try:
+        await set_enabled_suppliers(db_session, ["esimaccess"], admin_id=None)
+        await db_session.commit()  # the API request reads it in its own session
+        vivape = AsyncMock(side_effect=AssertionError("VivaPe must not be asked"))
+        with patch.object(admin_module.ESIMAccessAdapter, "get_balance", AsyncMock(return_value=Decimal("812.3456"))), \
+             patch.object(admin_module.VivaPeAdapter, "get_account_profile", vivape):
+            res = await client.get("/api/v1/admin/supplier/account?refresh=true", headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert (body["supplier"], body["supplier_label"]) == ("esimaccess", "eSIM Access")
+        assert (body["balance"], body["currency"], body["low_balance"]) == ("812.35", "USD", False)
+        vivape.assert_not_called()
+    finally:
+        await set_enabled_suppliers(db_session, sorted(previous), admin_id=None)
+        await db_session.commit()
+        admin_module._ESIMACCESS_BALANCE_CACHE.update(at=0.0, value=None)
+
+
+async def test_a_supplier_html_error_page_is_cut_to_one_line(client, db_session, promote_role):
+    """VivaPe's 503 came back as a whole HTML page and the overview card
+    printed every line of its CSS."""
+    import app.api.v1.admin as admin_module
+
+    admin = await register_and_login(client, "supplieradmin4")
+    await promote_role(admin["user_id"], "SUPER_ADMIN")
+    admin_module._SUPPLIER_BALANCE_CACHE.update(at=0.0, value=None)
+    page = Exception("VivaPe login failed: 503 - <!DOCTYPE html>\n<html lang=\"en\"><head><style>" + "a{b:c}" * 500)
+    with patch.object(admin_module.VivaPeAdapter, "get_account_profile", AsyncMock(side_effect=page)):
+        res = await client.get("/api/v1/admin/supplier/account?refresh=true", headers=admin["headers"])
+    assert res.status_code == 502
+    assert res.json()["detail"] == "Could not reach VivaPe: VivaPe login failed: 503 (HTML error page)"
+
+
 async def test_the_delivery_email_carries_a_tracking_link(client, db_session):
     """The customer may have no account (a merchant can buy for them), so the
     link in the email is how they follow their own usage."""

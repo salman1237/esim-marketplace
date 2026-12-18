@@ -180,9 +180,20 @@ Session log. Read first at session start, update last at session end.
   - `eea387e`: the scheduled VivaPe sync is skipped when no VivaPe
     supplier is enabled. It used to re-insert hidden products. 832 passed.
     Prod log shows `scheduled_catalog_sync_skipped` after the deploy.
-  - **Open:** prod sells nothing until eSIM Access keys are added to prod
-    (compose + Dokploy env). Orphaned upload files (receipts, support
-    attachments) are still on disk.
+  - **eSIM Access live on prod (PR #11, main = `f946e48`).** `df5c9d2`
+    passes `ESIMACCESS_*` through prod's compose. The owner chose the same
+    eSIM Access account as beta, so both sites share one balance. The keys
+    were copied from beta's Dokploy env to prod's via the Dokploy API;
+    values never printed, other 16 lines unchanged, old env backed up as
+    `/root/backups/dokploy-prod-env-20261217T200440Z.env`. First prod sync:
+    54 countries created, **4,891 eSIM Access products** (same as beta);
+    `/explore/japan` 200 with 75 Japan packages; 0 error lines. No real
+    order placed.
+  - **Open:** featured packages on prod = 0; pick them in admin (beta
+    has 1). The eSIM Access webhook (one URL per account) still points
+    at beta, so prod relies on polling and the 2-minute recovery job.
+    Orphaned upload files (receipts, support attachments) are still on
+    disk.
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates

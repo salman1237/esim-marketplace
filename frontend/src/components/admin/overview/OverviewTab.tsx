@@ -327,10 +327,14 @@ export default function OverviewTab({ onNavigate }: { onNavigate: (tab: string) 
 }
 
 
-// Our float at VivaPe. Worth its own card because an empty supplier account
-// does not fail loudly: create-transaction answers HTTP 200 with a generic
-// "Insufficient Balance.", so without this the first symptom is customers
-// with failed orders.
+// Our float at the supplier purchases draw from: VivaPe while any VivaPe
+// wholesaler is enabled, otherwise eSIM Access (the backend picks; see
+// GET /admin/supplier/account). Worth its own card because an empty supplier
+// account does not fail loudly: VivaPe's create-transaction answers HTTP 200
+// with a generic "Insufficient Balance.", so without this the first symptom
+// is customers with failed orders.
+const CURRENCY_SYMBOL: Record<string, string> = { EUR: "€", USD: "$" };
+
 function SupplierBalanceCard() {
   const [data, setData] = useState<any | null>(null);
   const [busy, setBusy] = useState(false);
@@ -343,7 +347,7 @@ function SupplierBalanceCard() {
   }, []);
 
   useEffect(() => {
-    load().catch((err) => setError(err.message || "Couldn't reach VivaPe"));
+    load().catch((err) => setError(err.message || "Couldn't reach the supplier"));
   }, [load]);
 
   const refresh = async () => {
@@ -352,7 +356,7 @@ function SupplierBalanceCard() {
     try {
       await load(true);
     } catch (err: any) {
-      setError(err.message || "Couldn't reach VivaPe");
+      setError(err.message || "Couldn't reach the supplier");
     } finally {
       setBusy(false);
     }
@@ -369,20 +373,22 @@ function SupplierBalanceCard() {
   if (!data) return <div className="h-20 rounded-2xl bg-gray-100 animate-pulse" />;
 
   const low = data.low_balance;
+  const label = data.supplier_label || "VivaPe";
+  const sym = CURRENCY_SYMBOL[data.currency] ?? `${data.currency ?? ""} `;
   return (
     <div className={`glass-panel rounded-2xl border p-5 ${low ? "border-rose-300 bg-rose-50" : "border-gray-200 bg-white"}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            VivaPe supplier balance
+            {label} supplier balance
           </div>
           <div className={`text-2xl font-black font-mono mt-1 ${low ? "text-rose-600" : "text-slate-900"}`}>
-            €{Number(data.balance).toFixed(2)}
+            {sym}{Number(data.balance).toFixed(2)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
             {data.account}{data.supplier_id ? ` · ${data.supplier_id}` : ""}
             {data.wallets?.length
-              ? ` · ${data.wallets.map((w: any) => `${w.type} €${Number(w.balance).toFixed(2)}`).join(" · ")}`
+              ? ` · ${data.wallets.map((w: any) => `${w.type} ${sym}${Number(w.balance).toFixed(2)}`).join(" · ")}`
               : ""}
           </div>
         </div>
@@ -396,8 +402,8 @@ function SupplierBalanceCard() {
       </div>
       {low && (
         <p className="mt-3 text-xs font-semibold text-rose-700">
-          Below €{Number(data.warn_below).toFixed(2)} — top up the VivaPe account. When it empties, checkouts fail with a
-          generic &ldquo;Insufficient Balance&rdquo; that looks like an ordinary decline to the customer.
+          Below {sym}{Number(data.warn_below).toFixed(2)} — top up the {label} account. When it empties, checkouts start
+          failing for customers.
         </p>
       )}
       {data.error && (
