@@ -471,6 +471,7 @@ async def test_with_vivape_disabled_the_card_shows_the_esim_access_balance(clien
     admin_module._ESIMACCESS_BALANCE_CACHE.update(at=0.0, value=None)
     try:
         await set_enabled_suppliers(db_session, ["esimaccess"], admin_id=None)
+        await db_session.commit()  # the API request reads it in its own session
         vivape = AsyncMock(side_effect=AssertionError("VivaPe must not be asked"))
         with patch.object(admin_module.ESIMAccessAdapter, "get_balance", AsyncMock(return_value=Decimal("812.3456"))), \
              patch.object(admin_module.VivaPeAdapter, "get_account_profile", vivape):
@@ -482,6 +483,7 @@ async def test_with_vivape_disabled_the_card_shows_the_esim_access_balance(clien
         vivape.assert_not_called()
     finally:
         await set_enabled_suppliers(db_session, sorted(previous), admin_id=None)
+        await db_session.commit()
         admin_module._ESIMACCESS_BALANCE_CACHE.update(at=0.0, value=None)
 
 
