@@ -1,6 +1,21 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-18 — FR-A01 eSIM adapter orders; PR #14 to production
+- For the Flutter app's FR-G07 (adapter ordering) after the user's request
+  ("when someone orders an adapter we will get new order in website, email").
+- `POST /adapter-orders` (public, optional token, 5/h per client), admin
+  "Adapter Orders" tab (`GET/PATCH /admin/adapter-orders`), website `/adapter`,
+  team notice email (system box + BCC). No price/payment: staff confirm.
+- CI: first run failed only because the test used `example.test` (EmailStr
+  rejects reserved domains); fixed in f8cf820, run 50307609809 green.
+- Beta: test order ADP-A14AA9 stored + emailed. Merged PR #14 (cd1ab80);
+  production verified without creating data (422 / 401 / page 200 /
+  migration a7d3e9c15b20 / 0 errors).
+- The Flutter app now defaults to production (Triptel-flutter FR-G10).
+- Also: D: drive was 100% full; ~15.6 GB of regenerable build/cache dirs
+  were cleared across projects.
+
 ## Current state (2026-12-08): mobile feedback APIs FR-M01..M04 all live on beta
 - **Why:** the mobile app (`Triptel-flutter`) got its first round of user
   feedback (its FR-F01–F17). Four pieces need backend APIs, and the app

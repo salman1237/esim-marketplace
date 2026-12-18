@@ -52,6 +52,12 @@ services:
       ESIMACCESS_BASE_URL: ${ESIMACCESS_BASE_URL:-https://api.esimaccess.com/api/v1/open}
       ESIMACCESS_ACCESS_CODE: ${ESIMACCESS_ACCESS_CODE:-dev-only-not-a-real-access-code}
       ESIMACCESS_SECRET_KEY: ${ESIMACCESS_SECRET_KEY:-dev-only-not-a-real-secret-key}
+      # Support-chat AI assistant (FR-C5xx). Listed explicitly: this service
+      # has no env_file, so a var only in Dokploy's store never reaches the
+      # container. Empty = the AI stays off and staff answer every chat.
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_CHAT_DEPLOYMENT: ${AZURE_OPENAI_CHAT_DEPLOYMENT:-gpt-5-mini}
       SHURJOPAY_BASE_URL: ${SHURJOPAY_BASE_URL:-https://sandbox.shurjopayment.com}
       SHURJOPAY_USERNAME: ${SHURJOPAY_USERNAME:?SHURJOPAY_USERNAME env var is required}
       SHURJOPAY_PASSWORD: ${SHURJOPAY_PASSWORD:?SHURJOPAY_PASSWORD env var is required}

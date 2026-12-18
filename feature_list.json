@@ -324,8 +324,13 @@
       "id": "FR-A01",
       "behavior": "eSIM adapter orders: public POST /adapter-orders (guest or signed-in, rate-limited 5/h per client) stores the order and emails the team (system notice + BCC; a signed-in customer gets a confirmation); staff list/update them in the admin 'Adapter Orders' tab; the website's /adapter page and the Flutter app (FR-G07) both order through it. No price or payment: staff confirm with the customer.",
       "verification": "cd backend && python -m pytest tests/test_adapter_orders.py && cd ../frontend && npx tsc --noEmit",
-      "state": "active",
-      "evidence": {}
+      "state": "passing",
+      "evidence": {
+        "commit": "988b991 (+f8cf820 test fix); main cd1ab80 via PR #14",
+        "ci": "run 50307609809 green",
+        "beta_check": "test order ADP-A14AA9: row stored, team email_sent with BCC; /adapter 200",
+        "prod_check": "after deploy: POST {} -> 422, admin list 401, /adapter 200, alembic a7d3e9c15b20, adapter_orders table present (0 rows), 0 errors in 15 min"
+      }
     }
   ]
 }
