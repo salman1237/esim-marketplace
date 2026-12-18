@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 BODY = {
     "full_name": "Rahim Uddin",
     "phone": "+8801712345678",
-    "email": "rahim@example.test",
+    "email": "rahim@example.com",
     "address": "House 12, Road 5, Dhanmondi, Dhaka",
     "quantity": 2,
     "note": "Call after 5 pm",
