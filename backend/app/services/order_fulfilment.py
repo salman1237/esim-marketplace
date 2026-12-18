@@ -14,7 +14,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.models.catalog import Product
@@ -50,32 +52,50 @@ async def _send_confirmation(db, order: Order, product: Product, profile) -> Non
     # The platform's transaction alert. Sent regardless of whether the
     # recipient's delivery email can be addressed, because the sale happened
     # either way and the records should show it.
+    #
+    # Labelled in the base currency, not order.currency: every stored amount
+    # is EUR (CLAUDE.md), but order.currency copies the product row's label,
+    # and eSIM Access rows say "USD" - the sale alert read "6.2200 USD" for
+    # an order charged as €6.22.
     notify_svc.transaction(
         order_no=order.order_no,
         buyer=buyer.username if buyer else "unknown",
         product=product.title_en,
-        amount=str(order.total_amount),
-        currency=order.currency,
+        amount=f"{Decimal(str(order.total_amount or 0)):.2f}",
+        currency=settings.BASE_CURRENCY,
         method=order.payment_method.value,
     )
 
+    # The customer gets the eSIM. When a merchant bought it for them, the
+    # merchant gets the same email too - they are the one the customer is
+    # standing in front of, and they asked for it (2026-12-18: "the merchant
+    # mail, the customer mail, triptel.com@gmail.com - all three"). The
+    # business mailbox is the blind copy every email already carries.
+    recipients: list[str] = []
     email = (await db.execute(select(User.email).where(User.id == order.beneficiary_id))).scalar_one_or_none()
-    if not email:
-        return
-    try:
-        await EmailService.send_order_confirmation(
-            db, email, order.order_no, product.title_en, profile.iccid, profile.lpa_string,
-            validity_days=product.validity_days,
-            data_label="Unlimited" if product.is_unlimited else f"{product.data_amount_gb} GB",
-            purchase_reference=profile.supplier_reference,
-            purchased_at=order.created_at,
-            # The customer may have no account at all (a merchant can buy on
-            # their behalf), so the tracking link is how they follow their own
-            # usage and expiry.
-            status_url=esim_telemetry_svc.share_url(profile),
-        )
-    except Exception as e:
-        logger.warning("order_confirmation_email_failed", order_id=order.id, error=str(e))
+    if email:
+        recipients.append(email)
+    if (
+        buyer is not None and buyer.email and buyer.id != order.beneficiary_id
+        and buyer.email.lower() not in {r.lower() for r in recipients}
+    ):
+        recipients.append(buyer.email)
+
+    for to in recipients:
+        try:
+            await EmailService.send_order_confirmation(
+                db, to, order.order_no, product.title_en, profile.iccid, profile.lpa_string,
+                validity_days=product.validity_days,
+                data_label="Unlimited" if product.is_unlimited else f"{product.data_amount_gb} GB",
+                purchase_reference=profile.supplier_reference,
+                purchased_at=order.created_at,
+                # The customer may have no account at all (a merchant can buy on
+                # their behalf), so the tracking link is how they follow their own
+                # usage and expiry.
+                status_url=esim_telemetry_svc.share_url(profile),
+            )
+        except Exception as e:
+            logger.warning("order_confirmation_email_failed", order_id=order.id, to=to, error=str(e))
 
 
 async def _finish(db, order: Order, product: Product, buyer: User, profile, *, email: bool = True) -> None:
@@ -162,7 +182,18 @@ async def try_complete_order_from_webhook(order_no: str) -> bool:
             return False
 
         partner = _is_partner_order(order)
-        await _finish(db, order, product, buyer, profile, email=not partner)
+        order_id = order.id  # read now: the rollback below expires `order`
+        try:
+            await _finish(db, order, product, buyer, profile, email=not partner)
+        except IntegrityError:
+            # Another path (the customer's order page polling, or the
+            # recovery sweep) finished this same order a moment earlier and
+            # its eSIM row won the unique order_id. The order is delivered;
+            # that path also sent the emails. Seen live on ORD-7D46FB
+            # (2026-12-18), where this surfaced as a 500 to eSIM Access.
+            await db.rollback()
+            logger.info("esimaccess_webhook_order_already_completed", order_id=order_id)
+            return False
         if partner:
             merchant = (await db.execute(
                 select(MerchantProfile).where(MerchantProfile.user_id == order.buyer_id)

@@ -82,6 +82,7 @@ export default function EsimQuickTrack() {
           </h3>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
             Search by ICCID (even the last few digits), order number, customer email, phone or name.
+            The list below shows successful orders only; a search finds orders in any state.
           </p>
         </div>
         {counts && (
@@ -128,7 +129,9 @@ export default function EsimQuickTrack() {
       {!rows ? (
         <div className="mt-4 h-24 rounded-xl bg-gray-50 animate-pulse" />
       ) : rows.length === 0 ? (
-        <p className="mt-4 text-sm text-slate-600">No eSIM or order matches that.</p>
+        <p className="mt-4 text-sm text-slate-600">
+          {query.trim() ? "No eSIM or order matches that." : "No successful orders yet."}
+        </p>
       ) : (
         <div className="mt-4 overflow-x-auto max-h-[440px] overflow-y-auto">
           <table className="w-full text-start text-xs">

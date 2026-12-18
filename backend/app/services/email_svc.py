@@ -5,6 +5,7 @@ server logs a warning and returns rather than raising, so registration,
 password-reset requests, and checkout never fail because email isn't
 set up or is temporarily down.
 """
+import asyncio
 import io
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -31,6 +32,76 @@ _env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=selec
 
 
 CURRENCY_SYMBOLS = {"EUR": "€", "BDT": "৳", "USD": "$", "GBP": "£"}
+
+# Per attempt. Generous on purpose: a shared host that scans mail can take a
+# while to answer DATA, and giving up early is how a message gets lost.
+SMTP_TIMEOUT_SECONDS = 45
+# After a transient failure, the already-built message is re-sent after
+# these waits (1, 5, then 15 minutes) before it is given up on.
+RETRY_DELAYS_SECONDS = (60, 300, 900)
+
+# The event loop holds only weak references to tasks; without this a
+# pending retry could be garbage-collected before it runs.
+_retry_tasks: set = set()
+
+
+async def _deliver(message, recipients: list[str]) -> None:
+    # Port 465 is implicit TLS (SMTPS): the connection is encrypted from
+    # the first byte and there is no STARTTLS command to issue. Port 587
+    # is the opposite - it opens in the clear and upgrades via STARTTLS.
+    # Passing start_tls=True on 465 makes the handshake hang until the
+    # timeout, so the two are selected here rather than conflated under
+    # one "use TLS" flag.
+    implicit_tls = settings.SMTP_PORT == 465
+    await aiosmtplib.send(
+        message,
+        hostname=settings.SMTP_HOST,
+        port=settings.SMTP_PORT,
+        username=settings.SMTP_USERNAME,
+        password=settings.SMTP_PASSWORD,
+        use_tls=implicit_tls,
+        start_tls=False if implicit_tls else settings.SMTP_USE_TLS,
+        recipients=recipients,
+        timeout=SMTP_TIMEOUT_SECONDS,
+    )
+
+
+def _is_transient(e: Exception) -> bool:
+    """Worth trying again later: the server stalled, refused or dropped the
+    connection, or answered with a 4xx ("try again later"). A 5xx - bad
+    credentials, a rejected address - will say the same thing next time."""
+    if isinstance(e, aiosmtplib.SMTPResponseException):
+        return 400 <= e.code < 500
+    if isinstance(e, aiosmtplib.SMTPRecipientsRefused):
+        return False
+    return isinstance(e, (
+        TimeoutError, asyncio.TimeoutError, ConnectionError, OSError,
+        aiosmtplib.SMTPTimeoutError, aiosmtplib.SMTPConnectError, aiosmtplib.SMTPServerDisconnected,
+    ))
+
+
+def _retry_later(message, recipients: list[str], to_email: str, subject: str) -> None:
+    """Re-sends an already-built message in the background. It needs no DB
+    session or request, so it can outlive whatever triggered the email.
+    In-process only: a restart while a retry is pending drops it - logged as
+    email_send_gave_up only when the retries actually run out."""
+    async def _run():
+        for attempt, delay in enumerate(RETRY_DELAYS_SECONDS, start=2):
+            await asyncio.sleep(delay)
+            try:
+                await _deliver(message, recipients)
+                logger.info("email_sent", to=to_email, subject=subject, attempt=attempt)
+                return
+            except Exception as e:
+                logger.warning("email_send_failed", to=to_email, subject=subject,
+                               error=str(e) or type(e).__name__, attempt=attempt)
+                if not _is_transient(e):
+                    break
+        logger.error("email_send_gave_up", to=to_email, subject=subject)
+
+    task = asyncio.create_task(_run())
+    _retry_tasks.add(task)
+    task.add_done_callback(_retry_tasks.discard)
 
 
 def money(amount, currency: str) -> str:
@@ -117,7 +188,17 @@ class EmailService:
         html_body: str,
         text_body: str | None = None,
         inline_images: dict[str, bytes] | None = None,
+        retry: bool = True,
     ) -> bool:
+        """Sends one email. Returns whether the first attempt went through.
+
+        A transient failure (the server stalled, dropped the connection or
+        said "try again later") schedules the same message to be re-sent in
+        the background - see _retry_later. On 2026-12-18 one ~30s stall on
+        the mail host cost a paying customer their eSIM QR email, because
+        this tried exactly once. `retry=False` is for a caller that reports
+        the outcome to a person right away (the admin console's test button)
+        and must not send again behind their back."""
         if not settings.smtp_configured:
             logger.warning("email_skipped_smtp_not_configured", to=to_email, subject=subject)
             return False
@@ -170,30 +251,17 @@ class EmailService:
         message["Date"] = formatdate(localtime=True)
         message["Message-ID"] = make_msgid(domain=settings.SMTP_FROM_EMAIL.split("@")[-1] or None)
 
-        # Port 465 is implicit TLS (SMTPS): the connection is encrypted from
-        # the first byte and there is no STARTTLS command to issue. Port 587
-        # is the opposite - it opens in the clear and upgrades via STARTTLS.
-        # Passing start_tls=True on 465 makes the handshake hang until the
-        # timeout, so the two are selected here rather than conflated under
-        # one "use TLS" flag.
-        implicit_tls = settings.SMTP_PORT == 465
         try:
-            await aiosmtplib.send(
-                message,
-                hostname=settings.SMTP_HOST,
-                port=settings.SMTP_PORT,
-                username=settings.SMTP_USERNAME,
-                password=settings.SMTP_PASSWORD,
-                use_tls=implicit_tls,
-                start_tls=False if implicit_tls else settings.SMTP_USE_TLS,
-                recipients=recipients,
-                timeout=20,
-            )
+            await _deliver(message, recipients)
             logger.info("email_sent", to=to_email, bcc=bcc or None, subject=subject)
             return True
         except Exception as e:
-            logger.warning("email_send_failed", to=to_email, subject=subject, error=str(e))
+            transient = _is_transient(e)
+            logger.warning("email_send_failed", to=to_email, subject=subject, error=str(e) or type(e).__name__,
+                           will_retry=bool(retry and transient))
             EmailService._last_error = f"{type(e).__name__}: {e}"
+            if retry and transient:
+                _retry_later(message, recipients, to_email, subject)
             return False
 
     @classmethod
@@ -224,6 +292,7 @@ class EmailService:
     async def send_notice(
         cls, db: AsyncSession, to_email: str, *, subject: str, title: str, intro: str,
         rows=None, highlight=None, highlight_label=None, cta_label=None, cta_url=None, footnote=None,
+        retry: bool = True,
     ):
         """The generic branded notice used by notify_svc. Everything that is
         not a welcome, an eSIM delivery or a withdrawal receipt goes through
@@ -243,7 +312,7 @@ class EmailService:
         # Returned so a caller that needs to report the outcome (the admin
         # console's test button) can tell "sent" from "silently skipped".
         return await cls._send(to_email, subject, html, text_body=text,
-                               inline_images={"brand_logo": logo_png} if logo_png else None)
+                               inline_images={"brand_logo": logo_png} if logo_png else None, retry=retry)
 
     @classmethod
     async def send_withdrawal_requested(cls, db: AsyncSession, to_email: str, withdrawal: dict, processing_time: str):
@@ -425,7 +494,7 @@ class EmailService:
             images["esim_qr"] = qr_image
         if logo_png:
             images["brand_logo"] = logo_png
-        await cls._send(
+        return await cls._send(
             to_email,
             f"Your eSIM is ready — {order_no}",
             html,

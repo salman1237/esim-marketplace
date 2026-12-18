@@ -682,12 +682,17 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
           <div className="text-2xl font-black text-slate-900 mt-1">{stats.total_users}</div>
         </div>
         <div className="glass-panel rounded-2xl p-5 border border-gray-200">
-          <div className="text-xs font-semibold text-slate-500">Total Orders</div>
+          <div className="text-xs font-semibold text-slate-500">Successful Orders</div>
           <div className="text-2xl font-black text-slate-900 mt-1">{stats.total_orders}</div>
         </div>
         <div className="glass-panel rounded-2xl p-5 border border-gray-200">
-          <div className="text-xs font-semibold text-slate-500">Total Revenue (EUR)</div>
+          <div className="text-xs font-semibold text-slate-500">Total Revenue</div>
           <div className="text-2xl font-black text-emerald-600 mt-1">{formatPrice(parseFloat(stats.total_revenue || 0))}</div>
+          {/* The figure is shown in the visitor's chosen currency; the stored
+              total is EUR, so the exact amount is spelled out underneath. */}
+          <div className="text-[11px] text-slate-500 mt-1">
+            Paid &amp; delivered orders only · €{Number(stats.total_revenue || 0).toFixed(2)}
+          </div>
         </div>
         <div className="glass-panel rounded-2xl p-5 border border-gray-200">
           <div className="text-xs font-semibold text-slate-500">Active eSIMs Issued</div>
