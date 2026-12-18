@@ -190,10 +190,30 @@ Session log. Read first at session start, update last at session end.
     `/explore/japan` 200 with 75 Japan packages; 0 error lines. No real
     order placed.
   - **Open:** featured packages on prod = 0; pick them in admin (beta
-    has 1). The eSIM Access webhook (one URL per account) still points
-    at beta, so prod relies on polling and the 2-minute recovery job.
-    Orphaned upload files (receipts, support attachments) are still on
-    disk.
+    has 1). Orphaned upload files (receipts, support attachments) are
+    still on disk. (The eSIM Access webhook now points at prod: CHECK_HEALTH
+    answered 200 on 2026-12-17.)
+  - **PR #12 (main = `7e0ca16`, 2026-12-18):** admin supplier card shows
+    the eSIM Access balance when VivaPe is off; supplier errors cut to one
+    line. Verified on prod ($13.38, flagged low; owner told to top up).
+  - **First real prod sale, ORD-7D46FB (2026-12-18, ৳877.02 bKash, merchant
+    abir.skoder bought for samirshekh12213@gmail.com).** Owner reported:
+    revenue card showed ৳1754.04 = two abandoned ShurjoPay checkouts; no
+    email reached anyone. Causes: `/admin/stats` summed every order row;
+    both emails hit the 20s SMTP timeout on a one-off stall of
+    bdix.skoder.co (connect/login/test-send all < 1s afterwards), with no
+    retry; merchants were never emailed. Also the eSIM Access webhook lost
+    the completion race to the order page's poll and returned 500.
+    The ORD-7D46FB eSIM email was resent by hand (owner approved) to the
+    customer and the merchant; both accepted, BCC triptel.com@gmail.com.
+    Fix `d41851c` (development): COMPLETED-only revenue/order cards,
+    COMPLETED-only default Quick track list (search still finds any state),
+    background re-send after 1/5/15 min on transient SMTP failure (test
+    button opts out), merchant gets the eSIM email, sale alert labelled EUR,
+    webhook race returns quietly. Beta verified: 65 orders / €391.85 =
+    exactly its COMPLETED rows. Note: eSIM Access product rows carry a
+    "USD" label although amounts are treated as EUR at checkout (label
+    only; not changed).
 - **Full suite in a clean copy (once, after all four):** first run was
   interrupted twice by session restarts; not yet completed. The test DB
   was left without currency_rates rows (fails test_topup_currency's rates

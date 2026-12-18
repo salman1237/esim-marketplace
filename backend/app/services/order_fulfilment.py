@@ -182,6 +182,7 @@ async def try_complete_order_from_webhook(order_no: str) -> bool:
             return False
 
         partner = _is_partner_order(order)
+        order_id = order.id  # read now: the rollback below expires `order`
         try:
             await _finish(db, order, product, buyer, profile, email=not partner)
         except IntegrityError:
@@ -191,7 +192,7 @@ async def try_complete_order_from_webhook(order_no: str) -> bool:
             # that path also sent the emails. Seen live on ORD-7D46FB
             # (2026-12-18), where this surfaced as a 500 to eSIM Access.
             await db.rollback()
-            logger.info("esimaccess_webhook_order_already_completed", order_id=order.id)
+            logger.info("esimaccess_webhook_order_already_completed", order_id=order_id)
             return False
         if partner:
             merchant = (await db.execute(

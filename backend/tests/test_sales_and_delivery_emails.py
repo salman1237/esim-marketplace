@@ -139,7 +139,15 @@ async def test_a_customer_buying_for_themselves_gets_one_email(client, db_sessio
 # --- Retrying a mail server that stalled ------------------------------------
 
 @pytest.fixture
-def smtp(monkeypatch):
+async def smtp(monkeypatch):
+    # Retries scheduled by earlier tests (any test whose mail failed to a
+    # fake host) are still sleeping in this event loop; left alone they
+    # would wake up inside these tests and hit the patched sender.
+    for task in list(email_svc._retry_tasks):
+        task.cancel()
+    await asyncio.gather(*list(email_svc._retry_tasks), return_exceptions=True)
+    email_svc._retry_tasks.clear()
+
     monkeypatch.setattr(settings, "SMTP_HOST", "mail.example.test", raising=False)
     monkeypatch.setattr(settings, "SMTP_USERNAME", "hello@example.test", raising=False)
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "secret", raising=False)
@@ -149,19 +157,32 @@ def smtp(monkeypatch):
 
 async def _drain_retries():
     while email_svc._retry_tasks:
-        await asyncio.gather(*list(email_svc._retry_tasks))
+        await asyncio.gather(*list(email_svc._retry_tasks), return_exceptions=True)
+
+
+def _sends_to(sender, address):
+    return [c for c in sender.await_args_list if c.args[0]["To"] == address]
 
 
 async def test_a_stalled_server_is_tried_again_and_the_email_goes_out(smtp):
-    sender = AsyncMock(side_effect=[aiosmtplib.SMTPTimeoutError("Timed out waiting for server response"), None])
+    stalled = []
+
+    async def stall_once(message, **kwargs):
+        # Only this test's message stalls, and only the first time.
+        if message["To"] == "customer@example.test" and not stalled:
+            stalled.append(True)
+            raise aiosmtplib.SMTPTimeoutError("Timed out waiting for server response")
+
+    sender = AsyncMock(side_effect=stall_once)
     with patch("app.services.email_svc.aiosmtplib.send", sender):
         first = await EmailService._send("customer@example.test", "Your eSIM is ready", "<p>QR</p>")
         await _drain_retries()
     assert first is False
-    assert sender.await_count == 2
+    sends = _sends_to(sender, "customer@example.test")
+    assert len(sends) == 2
     # The retry sends the very same message, blind copy included.
-    assert sender.await_args_list[0].args[0] is sender.await_args_list[1].args[0]
-    assert sender.await_args_list[1].kwargs["recipients"] == sender.await_args_list[0].kwargs["recipients"]
+    assert sends[0].args[0] is sends[1].args[0]
+    assert sends[1].kwargs["recipients"] == sends[0].kwargs["recipients"]
 
 
 async def test_retries_stop_after_the_last_wait(smtp):
@@ -169,7 +190,7 @@ async def test_retries_stop_after_the_last_wait(smtp):
     with patch("app.services.email_svc.aiosmtplib.send", sender):
         await EmailService._send("customer@example.test", "Subject", "<p>x</p>")
         await _drain_retries()
-    assert sender.await_count == 1 + len(email_svc.RETRY_DELAYS_SECONDS)
+    assert len(_sends_to(sender, "customer@example.test")) == 1 + len(email_svc.RETRY_DELAYS_SECONDS)
 
 
 async def test_a_permanent_rejection_is_not_retried(smtp):
@@ -177,7 +198,7 @@ async def test_a_permanent_rejection_is_not_retried(smtp):
     with patch("app.services.email_svc.aiosmtplib.send", sender):
         await EmailService._send("customer@example.test", "Subject", "<p>x</p>")
         await _drain_retries()
-    assert sender.await_count == 1
+    assert len(_sends_to(sender, "customer@example.test")) == 1
 
 
 async def test_the_admin_test_button_is_never_resent_behind_its_back(smtp):
@@ -185,7 +206,7 @@ async def test_the_admin_test_button_is_never_resent_behind_its_back(smtp):
     with patch("app.services.email_svc.aiosmtplib.send", sender):
         await EmailService._send("admin@example.test", "Triptel email test", "<p>x</p>", retry=False)
         await _drain_retries()
-    assert sender.await_count == 1
+    assert len(_sends_to(sender, "admin@example.test")) == 1
 
 
 # --- The webhook losing the race to the order page --------------------------
