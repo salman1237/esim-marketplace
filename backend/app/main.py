@@ -24,6 +24,7 @@ from app.services.supplier_settings_svc import any_vivape_supplier_enabled
 from app.services.webhook_svc import retry_failed_webhooks
 from app.services.order_fulfilment import recover_stuck_orders
 from app.services.trip_feedback_svc import send_due_trip_feedback_reminders
+from app.services import push_svc
 from app.core.seed_translations import SHIPPED_LOCALE_CODES, PLACEHOLDER_LANGUAGES, load_shipped_translations, flatten, EN_TRANSLATIONS
 from app.core.logging import configure_logging, get_logger
 from app.api.v1 import api_v1_router
@@ -234,6 +235,22 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(
             _scheduled_trip_feedback, "interval", hours=6,
             id="trip_feedback_reminder", max_instances=1,
+        )
+
+        async def _scheduled_package_alerts():
+            async with AsyncSessionLocal() as db:
+                try:
+                    result = await push_svc.send_package_alerts(db)
+                    if result["alerts"]:
+                        logger.info("scheduled_package_alerts_completed", **result)
+                except Exception as e:
+                    logger.warning("scheduled_package_alerts_failed", error=str(e))
+
+        # FR-N03: hourly is fine-grained enough for "expires in 1 day" /
+        # "20 % data left"; each alert fires once (push_svc dedupe_key).
+        scheduler.add_job(
+            _scheduled_package_alerts, "interval", hours=1,
+            id="package_push_alerts", max_instances=1,
         )
 
         if not scheduler.running:
