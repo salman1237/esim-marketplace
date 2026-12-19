@@ -1,6 +1,28 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-19/20 — FR-N01..N03 mobile push notifications (development / beta)
+- For the Flutter app's FR-G18: "push Notifications (in app specially package
+  related notifications before deadline or package lower data balance) and
+  cloud firebase notification maintain from the web Admin panel".
+- Shipped: 2206550 (device tokens, inbox, admin "Push Notifications" tab,
+  hourly package alerts, FCM HTTP v1 via python-jose + httpx, no new
+  dependency) and 6a7fcdd (review fixes: never alert a finished plan --
+  VivaPe eSIMs stay ACTIVE after they end; alerts re-arm after a top-up;
+  short plans skip the early warning; candidates paged and filtered in SQL).
+- Verified: 47 tests on Postgres 16 (throwaway containers on the VPS -- no
+  local Postgres); CI 50517351782 green for 2206550; beta migrated
+  (a7d3e9c15b20 -> b4e1f7a92c30), /notifications + /admin/push-notifications
+  401 unauthenticated; beta push tables empty (no Firebase yet).
+- Known limit: an admin broadcast is delivered inside the POST request (10
+  concurrent FCM calls). Fine for today's device count; move to a background
+  job before it reaches thousands of devices.
+- Blocked on the user: Firebase project + service-account key ->
+  FIREBASE_SERVICE_ACCOUNT_JSON in Dokploy (beta first). Without it the inbox
+  works and nothing is pushed.
+- Next: merge to main for production (ask first), set the key, send a test
+  push to a phone.
+
 ## 2026-12-18 — Support-chat AI enabled on production (PR #15)
 - Reported from the phone: a chat on triptel.co got no answer. Cause: the
   AI assistant had never been configured for production; only
