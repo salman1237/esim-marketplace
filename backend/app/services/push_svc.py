@@ -24,13 +24,14 @@ from typing import Iterable, Optional
 
 import httpx
 from jose import jwt
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.catalog import Product
+from app.models.esim_telemetry import ESIMTelemetry
 from app.models.order import ESIMProfile, ESIMStatus, Order
 from app.models.push import PushDevice, PushNotification
 
@@ -39,7 +40,7 @@ logger = get_logger(__name__)
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 FCM_SEND_URL = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
-# The app creates this Android channel (FR-G16); FCM falls back to a
+# The app creates this Android channel (FR-G18); FCM falls back to a
 # default channel if the app is older than that.
 ANDROID_CHANNEL_ID = "triptel_alerts"
 SEND_CONCURRENCY = 10
@@ -51,7 +52,11 @@ EXPIRY_WARNINGS = (
     ("expiry1d", timedelta(days=1)),
 )
 LOW_DATA_PCT_LEFT = Decimal("20")
-ALERT_BATCH_LIMIT = 500
+ALERT_PAGE_SIZE = 200
+# No plan sold here runs longer than a year: older orders are never candidates.
+CANDIDATE_MAX_AGE = timedelta(days=400)
+# The job runs hourly; a snapshot younger than this isn't re-fetched.
+SNAPSHOT_MAX_AGE = timedelta(minutes=55)
 
 _token_cache: dict = {"token": None, "expires_at": 0.0}
 
@@ -128,7 +133,9 @@ async def _post_message(client: httpx.AsyncClient, url: str, access_token: str, 
     # token = it was never valid. Either way it will never work again.
     if res.status_code == 404 or (res.status_code == 400 and "registration token" in text.lower()):
         return "invalid"
-    if "UNREGISTERED" in text:
+    # UNREGISTERED anywhere, or SENDER_ID_MISMATCH (403: a token from another
+    # Firebase project) - neither will ever work.
+    if "UNREGISTERED" in text or "SENDER_ID_MISMATCH" in text:
         return "invalid"
     logger.warning("fcm_send_failed", status=res.status_code, body=text[:300])
     return "error"
@@ -229,33 +236,54 @@ def _fmt_mb(mb: Decimal) -> str:
     return f"{mb.quantize(Decimal('1'))} MB"
 
 
+def _as_dt(value) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def alerts_for(snapshot: dict, now: datetime) -> list[tuple[str, str, str, str]]:
     """The alerts an eSIM is due, from esim_telemetry_svc.serialize()'s shape:
     [(dedupe_suffix, kind, title, body)]. Pure, so the thresholds are tested
-    without a scheduler. Only an activated plan can expire or run low: an
-    uninstalled eSIM's dates describe its install window, not the plan."""
+    without a scheduler.
+
+    - Only an activated plan can expire or run low: an uninstalled eSIM's
+      dates describe its install window, not the plan.
+    - A plan that has already ended gets nothing (VivaPe eSIMs stay ACTIVE
+      after their plan ends, so the job does see them).
+    - The suffix carries the plan's cycle (expiry date / data allowance), so
+      after a top-up extends the plan the customer can be warned again.
+    """
     out: list[tuple[str, str, str, str]] = []
     if not snapshot.get("status", {}).get("is_activated"):
         return out
     title = snapshot.get("product", {}).get("title") or "Your eSIM"
+    validity = snapshot.get("validity") or {}
+    days = validity.get("days")
+    expires_at = _as_dt(validity.get("expires_at"))
+    activated_at = _as_dt(validity.get("activated_at"))
+    if expires_at is None and activated_at is not None and days:
+        expires_at = activated_at + timedelta(days=int(days))
+    if expires_at is not None and expires_at <= now:
+        return out
 
-    expires_at = (snapshot.get("validity") or {}).get("expires_at")
-    if isinstance(expires_at, str):
-        expires_at = datetime.fromisoformat(expires_at)
     if expires_at is not None:
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
         left = expires_at - now
-        if timedelta(0) < left:
+        # A plan this short is "about to expire" from the moment it starts:
+        # warn only for thresholds shorter than the plan itself.
+        due = [(k, w) for k, w in EXPIRY_WARNINGS
+               if left <= w and not (days and timedelta(days=int(days)) <= w)]
+        if due:
             # Only the tightest threshold that applies: a plan bought with
             # 20 hours left shouldn't get "3 days left" and "1 day left".
-            due = [(k, w) for k, w in EXPIRY_WARNINGS if left <= w]
-            if due:
-                key, _w = min(due, key=lambda kw: kw[1])
-                hours = int(left.total_seconds() // 3600)
-                when = f"{hours} hours" if hours < 48 else f"{left.days} days"
-                out.append((key, "EXPIRY", f"{title} expires soon",
-                            f"Your plan ends in about {when}. Top up or get a new plan to stay connected."))
+            key, _w = min(due, key=lambda kw: kw[1])
+            hours = int(left.total_seconds() // 3600)
+            when = ("less than an hour" if hours < 1 else f"about {hours} hours" if hours < 48
+                    else f"about {left.days} days")
+            out.append((f"{key}:{expires_at.date().isoformat()}", "EXPIRY", f"{title} expires soon",
+                        f"Your plan ends in {when}. Top up or get a new plan to stay connected."))
 
     usage = snapshot.get("usage", {}) or {}
     allowance = usage.get("allowance_mb")
@@ -263,43 +291,60 @@ def alerts_for(snapshot: dict, now: datetime) -> list[tuple[str, str, str, str]]
     if allowance and remaining is not None:
         allowance_d, remaining_d = Decimal(str(allowance)), Decimal(str(remaining))
         if allowance_d > 0 and remaining_d > 0 and remaining_d / allowance_d * 100 <= LOW_DATA_PCT_LEFT:
-            out.append(("lowdata20", "LOW_DATA", f"{title}: data running low",
+            out.append((f"lowdata20:{int(allowance_d)}", "LOW_DATA", f"{title}: data running low",
                         f"Only {_fmt_mb(remaining_d)} left. Top up now so you don't lose connection."))
     return out
 
 
 async def send_package_alerts(db: AsyncSession, *, now: Optional[datetime] = None) -> dict:
     """Hourly job: warn customers whose plan is about to expire or run out of
-    data, once per eSIM per threshold."""
+    data, once per eSIM per threshold per plan cycle.
+
+    Candidates are filtered in SQL to plans that can still be running (no
+    known end, or an end in the future), so finished eSIMs never crowd out
+    live ones. A snapshot fresher than SNAPSHOT_MAX_AGE is used as is; only
+    older ones are refreshed from the supplier."""
     from app.services import esim_telemetry_svc  # local: avoids an import cycle at startup
 
     now = now or datetime.now(timezone.utc)
-    rows = (await db.execute(
-        select(ESIMProfile, Order, Product)
+    known_end = func.coalesce(ESIMProfile.expires_at, ESIMTelemetry.expires_at)
+    query = (
+        select(ESIMProfile, Order, Product, ESIMTelemetry)
         .join(Order, ESIMProfile.order_id == Order.id)
         .join(Product, Order.product_id == Product.id)
+        .outerjoin(ESIMTelemetry, ESIMTelemetry.esim_profile_id == ESIMProfile.id)
         .where(ESIMProfile.status.in_([ESIMStatus.INSTALLED, ESIMStatus.ACTIVE, ESIMStatus.RELEASED]))
-        .order_by(ESIMProfile.created_at.desc())
-        .limit(ALERT_BATCH_LIMIT)
-    )).all()
+        .where(or_(known_end.is_(None), known_end > now))
+        .where(Order.created_at >= now - CANDIDATE_MAX_AGE)
+        .order_by(ESIMProfile.id)
+    )
     checked = sent = 0
-    for profile, order, product in rows:
-        checked += 1
-        esim_id, owner_id = profile.id, profile.beneficiary_id
-        try:
-            # Cached snapshot, refreshed from the supplier only when stale
-            # (esim_telemetry_svc.TTL) - never raises for a supplier outage.
-            telemetry = await esim_telemetry_svc.get_telemetry(db, profile, product, order)
-            snap = esim_telemetry_svc.serialize(telemetry, profile, product, order)
-        except Exception as e:
-            logger.warning("package_alert_snapshot_failed", esim_id=esim_id, error=str(e))
-            continue
-        for suffix, kind, title, body in alerts_for(snap, now):
-            n = await create_and_send(
-                db, title=title, body=body, user_id=owner_id, kind=kind,
-                data={"type": "esim", "esim_id": esim_id},
-                esim_profile_id=esim_id, dedupe_key=f"{suffix}:{esim_id}",
-            )
-            if n is not None:
-                sent += 1
+    offset = 0
+    while True:
+        rows = (await db.execute(query.offset(offset).limit(ALERT_PAGE_SIZE))).all()
+        if not rows:
+            break
+        offset += len(rows)
+        for profile, order, product, cached in rows:
+            checked += 1
+            esim_id, owner_id = profile.id, profile.beneficiary_id
+            try:
+                fresh = (cached is not None and cached.fetched_at is not None
+                         and not cached.fetch_error and now - _as_dt(cached.fetched_at) < SNAPSHOT_MAX_AGE)
+                # get_telemetry never raises for a supplier outage.
+                telemetry = cached if fresh else await esim_telemetry_svc.get_telemetry(db, profile, product, order)
+                snap = esim_telemetry_svc.serialize(telemetry, profile, product, order)
+            except Exception as e:
+                logger.warning("package_alert_snapshot_failed", esim_id=esim_id, error=str(e))
+                continue
+            for suffix, kind, title, body in alerts_for(snap, now):
+                n = await create_and_send(
+                    db, title=title, body=body, user_id=owner_id, kind=kind,
+                    data={"type": "esim", "esim_id": esim_id},
+                    esim_profile_id=esim_id, dedupe_key=f"{suffix}:{esim_id}",
+                )
+                if n is not None:
+                    sent += 1
+        if len(rows) < ALERT_PAGE_SIZE:
+            break
     return {"checked": checked, "alerts": sent}

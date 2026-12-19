@@ -28,7 +28,7 @@ class PushDevice(Base):
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     # FCM tokens are ~160 chars today; Google documents no maximum.
     token = Column(String(512), nullable=False, unique=True, index=True)
-    platform = Column(String(10), nullable=False, default="android")
+    platform = Column(String(10), nullable=False, default="android", server_default="android")
     app_version = Column(String(40), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_seen_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -39,15 +39,15 @@ class PushNotification(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
-    kind = Column(String(20), nullable=False, default="ADMIN", index=True)
+    kind = Column(String(20), nullable=False, default="ADMIN", server_default="ADMIN", index=True)
     title = Column(String(120), nullable=False)
     body = Column(Text, nullable=False)
     # Opened by the app when the notification is tapped, e.g.
-    # {"route": "/esims/<id>"}. Values are strings (FCM data must be).
+    # {"type": "esim", "esim_id": "<id>"} (opens /my-esims/<id>). Values are strings (FCM data must be).
     data = Column(JSON, nullable=True)
     esim_profile_id = Column(String(36), ForeignKey("esim_profiles.id", ondelete="SET NULL"), nullable=True)
     dedupe_key = Column(String(120), nullable=True, unique=True, index=True)
-    sent_count = Column(Integer, nullable=False, default=0)
-    failed_count = Column(Integer, nullable=False, default=0)
+    sent_count = Column(Integer, nullable=False, default=0, server_default="0")
+    failed_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)

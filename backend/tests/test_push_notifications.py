@@ -191,13 +191,21 @@ async def test_a_dead_token_is_deleted(client, db_session, promote_role):
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
 
 
-def _snap(*, activated=True, expires_in=None, allowance=None, remaining=None):
+def _snap(*, activated=True, expires_in=None, allowance=None, remaining=None, days=None, activated_ago=None):
     return {
         "product": {"title": "Thailand 3 GB"},
         "status": {"is_activated": activated},
-        "validity": {"expires_at": NOW + expires_in if expires_in is not None else None},
+        "validity": {
+            "days": days,
+            "expires_at": NOW + expires_in if expires_in is not None else None,
+            "activated_at": NOW - activated_ago if activated_ago is not None else None,
+        },
         "usage": {"allowance_mb": allowance, "remaining_mb": remaining},
     }
+
+
+def _keys(alerts):
+    return [a[0].split(":")[0] for a in alerts]
 
 
 async def test_no_alerts_before_the_plan_is_activated():
@@ -206,20 +214,50 @@ async def test_no_alerts_before_the_plan_is_activated():
 
 
 async def test_expiry_warns_at_three_days_then_one_day_never_both():
-    assert [a[0] for a in push_svc.alerts_for(_snap(expires_in=timedelta(days=2, hours=12)), NOW)] == ["expiry3d"]
-    assert [a[0] for a in push_svc.alerts_for(_snap(expires_in=timedelta(hours=20)), NOW)] == ["expiry1d"]
+    assert _keys(push_svc.alerts_for(_snap(expires_in=timedelta(days=2, hours=12)), NOW)) == ["expiry3d"]
+    assert _keys(push_svc.alerts_for(_snap(expires_in=timedelta(hours=20)), NOW)) == ["expiry1d"]
     assert push_svc.alerts_for(_snap(expires_in=timedelta(days=5)), NOW) == []
-    assert push_svc.alerts_for(_snap(expires_in=-timedelta(hours=1)), NOW) == []
+    assert "less than an hour" in push_svc.alerts_for(_snap(expires_in=timedelta(minutes=20)), NOW)[0][3]
 
 
 async def test_low_data_warns_at_twenty_percent_left():
     alerts = push_svc.alerts_for(_snap(allowance="3072", remaining="400"), NOW)
-    assert [a[0] for a in alerts] == ["lowdata20"]
+    assert _keys(alerts) == ["lowdata20"]
     assert "400 MB left" in alerts[0][3]
     assert push_svc.alerts_for(_snap(allowance="3072", remaining="2000"), NOW) == []
     # Unlimited (no allowance) and fully used up (nothing left to save) don't nag.
     assert push_svc.alerts_for(_snap(allowance=None, remaining=None), NOW) == []
     assert push_svc.alerts_for(_snap(allowance="3072", remaining="0"), NOW) == []
+
+
+async def test_a_finished_plan_gets_no_alert_at_all():
+    # Review B1: VivaPe eSIMs stay ACTIVE after the plan ends; a past
+    # customer with 10 % left must not be told to "top up now".
+    assert push_svc.alerts_for(_snap(expires_in=-timedelta(days=3), allowance="3072", remaining="300"), NOW) == []
+    # End date unknown, but activated 20 days ago on a 15-day plan.
+    assert push_svc.alerts_for(_snap(days=15, activated_ago=timedelta(days=20),
+                                     allowance="3072", remaining="300"), NOW) == []
+    # Same plan still running (activated 5 days ago): low data is due.
+    assert _keys(push_svc.alerts_for(_snap(days=15, activated_ago=timedelta(days=5),
+                                           allowance="3072", remaining="300"), NOW)) == ["lowdata20"]
+
+
+async def test_short_plans_are_not_warned_the_moment_they_start():
+    # Review B4: a 1-day pass has "<= 3 days left" from the first minute.
+    assert push_svc.alerts_for(_snap(days=1, expires_in=timedelta(hours=20)), NOW) == []
+    assert push_svc.alerts_for(_snap(days=3, expires_in=timedelta(days=2, hours=20)), NOW) == []
+    # A 3-day plan still gets the 1-day warning.
+    assert _keys(push_svc.alerts_for(_snap(days=3, expires_in=timedelta(hours=20)), NOW)) == ["expiry1d"]
+
+
+async def test_a_top_up_starts_a_new_alert_cycle():
+    # Review B3: the dedupe suffix carries the cycle, so after a top-up
+    # (new end date / bigger allowance) the customer can be warned again.
+    before = push_svc.alerts_for(_snap(expires_in=timedelta(hours=20), allowance="1024", remaining="100"), NOW)
+    after = push_svc.alerts_for(_snap(expires_in=timedelta(days=7, hours=20), allowance="4096", remaining="300"),
+                                NOW + timedelta(days=7))
+    assert {a[0] for a in before}.isdisjoint({a[0] for a in after})
+    assert _keys(after) == ["expiry1d", "lowdata20"]
 
 
 # --- FR-N03 package alerts: the job ----------------------------------------
@@ -264,6 +302,16 @@ async def test_package_alerts_job_sends_each_alert_once(client, db_session):
 
     inbox = (await client.get("/api/v1/notifications", headers=user["headers"])).json()
     assert sorted(n["kind"] for n in inbox) == ["EXPIRY", "LOW_DATA"]
+
+
+async def test_package_alerts_job_skips_a_finished_plan(client, db_session):
+    # An ACTIVE eSIM whose plan ended yesterday with 10 % left.
+    await _active_esim(client, db_session, expires_in=-timedelta(days=1), used_mb=920)
+    p1, p2, p3, post = _fcm()
+    with p1, p2, p3:
+        result = await push_svc.send_package_alerts(db_session)
+    assert result["alerts"] == 0
+    post.assert_not_called()
 
 
 async def test_package_alerts_job_ignores_a_healthy_plan(client, db_session):
