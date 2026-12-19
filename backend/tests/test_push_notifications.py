@@ -305,8 +305,10 @@ async def test_package_alerts_job_sends_each_alert_once(client, db_session):
 
 
 async def test_package_alerts_job_skips_a_finished_plan(client, db_session):
-    # An ACTIVE eSIM whose plan ended yesterday with 10 % left.
-    await _active_esim(client, db_session, expires_in=-timedelta(days=1), used_mb=920)
+    # An ACTIVE eSIM whose plan ended 5 days ago with 10 % left. (Not
+    # "yesterday": this suite's DB isn't rolled back per test, and a trip
+    # that ended in the last 36 h is a candidate in test_trip_feedback.)
+    await _active_esim(client, db_session, expires_in=-timedelta(days=5), used_mb=920)
     p1, p2, p3, post = _fcm()
     with p1, p2, p3:
         result = await push_svc.send_package_alerts(db_session)

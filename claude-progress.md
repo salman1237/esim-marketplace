@@ -11,7 +11,9 @@ Session log. Read first at session start, update last at session end.
   VivaPe eSIMs stay ACTIVE after they end; alerts re-arm after a top-up;
   short plans skip the early warning; candidates paged and filtered in SQL).
 - Verified: 47 tests on Postgres 16 (throwaway containers on the VPS -- no
-  local Postgres); CI 50517351782 green for 2206550; beta migrated
+  local Postgres); CI 50517351782 green for 2206550; CI for 6a7fcdd was RED
+  (my new finished-plan test leaked an eSIM into test_trip_feedback's 36 h
+  window: the committed conftest has no per-test rollback) -> fixed, re-run; beta migrated
   (a7d3e9c15b20 -> b4e1f7a92c30), /notifications + /admin/push-notifications
   401 unauthenticated; beta push tables empty (no Firebase yet).
 - Known limit: an admin broadcast is delivered inside the POST request (10
