@@ -298,6 +298,47 @@ async def add_correlation_id(request: Request, call_next):
 # Include Routers
 app.include_router(api_v1_router)
 
+
+def _bearer_openapi():
+    """Swagger (/docs) shows a plain "paste your token" Authorize box.
+
+    Docs only: runtime auth is unchanged (oauth2_scheme / the partner scheme
+    still read the same `Authorization: Bearer` header). FastAPI's default
+    OAuth2 "password" scheme made Swagger's Authorize dialog POST a form to
+    /auth/login, which takes JSON, so it always failed with 422; and both
+    schemes shared one name, so partner tokens couldn't be entered at all.
+    Get a token from POST /api/v1/auth/login (user/staff) or
+    POST /api/v1/partner/auth/token (reseller API key), then paste it.
+    """
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    schema = get_openapi(
+        title=app.title, version=app.version,
+        description=app.description, routes=app.routes,
+    )
+    schemes = schema.setdefault("components", {}).setdefault("securitySchemes", {})
+    old = set(schemes)
+    schemes.clear()
+    schemes["BearerToken"] = {
+        "type": "http", "scheme": "bearer", "bearerFormat": "JWT",
+        "description": "Paste the access_token from POST /api/v1/auth/login "
+                       "(user or staff) or POST /api/v1/partner/auth/token "
+                       "(reseller API key).",
+    }
+    for path_item in schema.get("paths", {}).values():
+        for op in path_item.values():
+            if not isinstance(op, dict) or "security" not in op:
+                continue
+            if any(name in old for req in op["security"] for name in req):
+                op["security"] = [{"BearerToken": []}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _bearer_openapi
+
 # Serves admin-uploaded branding assets (logo/favicon) from the uploads_data
 # volume — mounted under /api/v1 so it rides the same Dokploy/Traefik path
 # rule as the rest of the API instead of needing a separate route.
