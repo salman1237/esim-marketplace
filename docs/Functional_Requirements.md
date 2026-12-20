@@ -285,3 +285,25 @@ new order in (website, email)"). Mobile side: Triptel-flutter FR-G07.
   `/adapter` page has the same order form plus WhatsApp / Call / Email
   links. **No price or payment**: none exists for the adapter in the
   system, so staff confirm it with the customer by phone.
+
+## M. Mobile push notifications (added 2026-12-19)
+
+The user's ask: "push Notifications (in app specially package related
+notifications before deadline or package lower data balance) and cloud
+firebase notification maintain from the web Admin panel". Firebase Cloud
+Messaging HTTP v1, no Firebase SDK on the server (python-jose + httpx, both
+already dependencies). Every notification is stored first (the app's inbox),
+then pushed; with no `FIREBASE_SERVICE_ACCOUNT_JSON` it is stored only.
+
+- **FR-N01 Device tokens + inbox.** `POST /notifications/devices` (upsert by
+  token; the last signed-in user owns it), `DELETE /notifications/devices/{token}`
+  (own only), `GET /notifications` (own + broadcasts since signup). Dead
+  tokens reported by FCM are deleted.
+- **FR-N02 Admin panel.** "Push Notifications" tab: send to everyone or one
+  customer by email (confirm dialog), history with delivered/failed counts,
+  a warning when Firebase isn't configured. `GET/POST /admin/push-notifications`.
+- **FR-N03 Package alerts.** Hourly job: an activated plan with <= 3 days /
+  <= 1 day left, or <= 20 % data left, gets one push each (unique
+  `dedupe_key` per eSIM per threshold, so overlapping runs can't double-send);
+  data payload `{"type": "esim", "esim_id": ...}` opens that eSIM in the app.
+

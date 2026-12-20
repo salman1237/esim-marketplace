@@ -155,6 +155,12 @@ class Settings(BaseSettings):
     def azure_openai_configured(self) -> bool:
         return bool(self.AZURE_OPENAI_API_KEY and self.AZURE_OPENAI_ENDPOINT)
 
+    # Push notifications to the mobile app (FR-N01..N03) - Firebase Cloud
+    # Messaging HTTP v1. The Firebase service-account key, as its raw JSON or
+    # base64 of it. Optional like the AI key above: empty means notifications
+    # are still stored for the in-app inbox, just not pushed to phones.
+    FIREBASE_SERVICE_ACCOUNT_JSON: str = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "")
+
     # CORS: comma-separated list of allowed origins. Never combine a "*"
     # wildcard with allow_credentials=True (browsers reject it, and any
     # server that honored it would allow cross-site credentialed requests).

@@ -1,6 +1,44 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-19/20 — FR-N01..N03 mobile push notifications (development / beta)
+- For the Flutter app's FR-G18: "push Notifications (in app specially package
+  related notifications before deadline or package lower data balance) and
+  cloud firebase notification maintain from the web Admin panel".
+- Shipped: 2206550 (device tokens, inbox, admin "Push Notifications" tab,
+  hourly package alerts, FCM HTTP v1 via python-jose + httpx, no new
+  dependency) and 6a7fcdd (review fixes: never alert a finished plan --
+  VivaPe eSIMs stay ACTIVE after they end; alerts re-arm after a top-up;
+  short plans skip the early warning; candidates paged and filtered in SQL).
+- Verified: 47 tests on Postgres 16 (throwaway containers on the VPS -- no
+  local Postgres); CI 50517351782 green for 2206550; CI for 6a7fcdd was RED
+  (my new finished-plan test leaked an eSIM into test_trip_feedback's 36 h
+  window: the committed conftest has no per-test rollback) -> fixed, re-run; beta migrated
+  (a7d3e9c15b20 -> b4e1f7a92c30), /notifications + /admin/push-notifications
+  401 unauthenticated; beta push tables empty (no Firebase yet).
+- Known limit: an admin broadcast is delivered inside the POST request (10
+  concurrent FCM calls). Fine for today's device count; move to a background
+  job before it reaches thousands of devices.
+- Blocked on the user: Firebase project + service-account key ->
+  FIREBASE_SERVICE_ACCOUNT_JSON in Dokploy (beta first). Without it the inbox
+  works and nothing is pushed.
+- Next: merge to main for production (ask first), set the key, send a test
+  push to a phone.
+
+## 2026-12-18 — Support-chat AI enabled on production (PR #15)
+- Reported from the phone: a chat on triptel.co got no answer. Cause: the
+  AI assistant had never been configured for production; only
+  `docker-compose.beta.yml` passed the `AZURE_OPENAI_*` settings, and
+  production's Dokploy env had none.
+- Fix: `docker-compose.yml` passes the three settings (61c53fb); the values
+  were copied from `esim-stack-beta` to `esim-stack` through the Dokploy API
+  (18 existing settings preserved, values checked equal to beta, never
+  printed). Merged PR #15 (25db53b).
+- Verified: container has all three, `azure_openai_configured = True`; on the
+  phone a production chat got the AI reply with Thailand plan cards.
+- Open: the uvicorn access log prints each support WebSocket's `?token=`
+  JWT in full (pre-existing); worth redacting in a separate fix.
+
 ## 2026-12-18 — FR-A01 eSIM adapter orders; PR #14 to production
 - For the Flutter app's FR-G07 (adapter ordering) after the user's request
   ("when someone orders an adapter we will get new order in website, email").

@@ -331,6 +331,45 @@
         "beta_check": "test order ADP-A14AA9: row stored, team email_sent with BCC; /adapter 200",
         "prod_check": "after deploy: POST {} -> 422, admin list 401, /adapter 200, alembic a7d3e9c15b20, adapter_orders table present (0 rows), 0 errors in 15 min"
       }
+    },
+    {
+      "id": "FR-N01",
+      "behavior": "Push device tokens (upsert, own-only delete) + in-app inbox GET /notifications (own + broadcasts since signup); dead FCM tokens deleted",
+      "verification": "cd backend && python -m pytest tests/test_push_notifications.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "commit": "2206550 + 6a7fcdd (review fixes) + 35736ec (test isolation)",
+        "ci": "2206550 green (50517351782); 6a7fcdd red (test leak, fixed); 35736ec green (50524454814, full suite)",
+        "tests": "tests/test_push_notifications.py 19 (47 with adapter + lifecycle) on Postgres 16",
+        "beta_check": "migration b4e1f7a92c30 applied; endpoints 401 unauthenticated; no Firebase key yet -> inbox-only",
+        "pending": "real FCM delivery needs FIREBASE_SERVICE_ACCOUNT_JSON (user's Firebase project); production needs development -> main"
+      }
+    },
+    {
+      "id": "FR-N02",
+      "behavior": "Admin 'Push Notifications' tab: send to everyone or one customer by email, history with delivered/failed counts, Firebase-not-configured warning",
+      "verification": "cd backend && python -m pytest tests/test_push_notifications.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "commit": "2206550 + 6a7fcdd (review fixes) + 35736ec (test isolation)",
+        "ci": "2206550 green (50517351782); 6a7fcdd red (test leak, fixed); 35736ec green (50524454814, full suite)",
+        "tests": "tests/test_push_notifications.py 19 (47 with adapter + lifecycle) on Postgres 16",
+        "beta_check": "migration b4e1f7a92c30 applied; endpoints 401 unauthenticated; no Firebase key yet -> inbox-only",
+        "pending": "real FCM delivery needs FIREBASE_SERVICE_ACCOUNT_JSON (user's Firebase project); production needs development -> main"
+      }
+    },
+    {
+      "id": "FR-N03",
+      "behavior": "Hourly package alerts: activated plan <=3 days / <=1 day left or <=20% data left -> one push each (dedupe_key), opens the eSIM in the app",
+      "verification": "cd backend && python -m pytest tests/test_push_notifications.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "commit": "2206550 + 6a7fcdd (review fixes) + 35736ec (test isolation)",
+        "ci": "2206550 green (50517351782); 6a7fcdd red (test leak, fixed); 35736ec green (50524454814, full suite)",
+        "tests": "tests/test_push_notifications.py 19 (47 with adapter + lifecycle) on Postgres 16",
+        "beta_check": "migration b4e1f7a92c30 applied; endpoints 401 unauthenticated; no Firebase key yet -> inbox-only",
+        "pending": "real FCM delivery needs FIREBASE_SERVICE_ACCOUNT_JSON (user's Firebase project); production needs development -> main"
+      }
     }
   ]
 }

@@ -23,6 +23,7 @@ import SalesReportTab from "@/components/admin/SalesReportTab";
 import FinanceTab from "@/components/admin/FinanceTab";
 import WithdrawalsTab from "@/components/admin/WithdrawalsTab";
 import AdapterOrdersTab from "@/components/admin/AdapterOrdersTab";
+import PushNotificationsTab from "@/components/admin/PushNotificationsTab";
 import DiscountsTab from "@/components/admin/DiscountsTab";
 import ReferralsTab from "@/components/admin/ReferralsTab";
 import AgentsTab from "@/components/admin/AgentsTab";
@@ -43,7 +44,7 @@ const KYC_DOCUMENT_LABEL: Record<string, string> = {
   OTHER: "Other document",
 };
 
-type TabId = "overview" | "orders" | "unused-esims" | "catalog" | "users" | "merchants" | "payments" | "withdrawals" | "discounts" | "referrals" | "agents" | "branding" | "translations" | "logs" | "kyc" | "customer-wallet" | "sales" | "finance" | "support" | "adapter-orders";
+type TabId = "overview" | "orders" | "unused-esims" | "catalog" | "users" | "merchants" | "payments" | "withdrawals" | "discounts" | "referrals" | "agents" | "branding" | "translations" | "logs" | "kyc" | "customer-wallet" | "sales" | "finance" | "support" | "adapter-orders" | "push";
 
 export default function AdminConsolePage() {
   const { formatPrice, languages: appLanguages } = useAppSettings();
@@ -716,6 +717,7 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
           { id: "withdrawals", label: `Withdrawals (${pendingWithdrawals})` },
           { id: "orders", label: "Orders" },
           { id: "adapter-orders", label: `Adapter Orders (${newAdapterOrders})` },
+          { id: "push", label: "Push Notifications" },
           { id: "unused-esims", label: "Unused eSIMs" },
           { id: "catalog", label: "Catalog" },
           { id: "sales", label: "Sales & Profit" },
@@ -1237,6 +1239,7 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
       {activeTab === "sales" && <SalesReportTab />}
       {activeTab === "finance" && <FinanceTab />}
       {activeTab === "adapter-orders" && <AdapterOrdersTab onCountChange={setNewAdapterOrders} />}
+      {activeTab === "push" && <PushNotificationsTab />}
       {activeTab === "withdrawals" && <WithdrawalsTab isSuperAdmin={isSuperAdmin} onCountChange={setPendingWithdrawals} />}
       {activeTab === "discounts" && <DiscountsTab />}
       {activeTab === "referrals" && <ReferralsTab isSuperAdmin={isSuperAdmin} />}

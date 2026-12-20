@@ -21,6 +21,7 @@ from app.models.support import (
 )
 from app.models.faq import FaqArticle
 from app.models.adapter_order import AdapterOrder
+from app.models.push import PushDevice, PushNotification
 
 __all__ = [
     "User", "UserRole", "UserStatus",
@@ -44,4 +45,5 @@ __all__ = [
     "SupportTicket", "SupportMessage", "SupportAttachment", "TicketStatus", "TicketCategory", "MessageType", "SenderType",
     "FaqArticle",
     "AdapterOrder",
+    "PushDevice", "PushNotification",
 ]
