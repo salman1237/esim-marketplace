@@ -1,6 +1,13 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-20 — Push notifications backend on production (PR #16)
+
+- Merged `development` -> `main` as PR #16 (merge 3c78521) after CI 50527796899 went green on a62dd22.
+- Verified on prod: migration `b4e1f7a92c30` ran on boot, `push_devices`/`push_notifications` exist (empty), no errors in the backend log, `GET /api/v1/notifications` and `/api/v1/admin/push-notifications` return 401 unauthenticated, `/admin` loads.
+- `FIREBASE_SERVICE_ACCOUNT_JSON` is not set on prod or beta yet: the hourly job only writes in-app inbox rows; nothing is sent to phones.
+- Next: user creates the Firebase project + Android OAuth client (see Triptel-flutter FR-G15/G18), then set the secret beta-first and test a real push.
+
 ## 2026-12-19/20 — FR-N01..N03 mobile push notifications (development / beta)
 - For the Flutter app's FR-G18: "push Notifications (in app specially package
   related notifications before deadline or package lower data balance) and
