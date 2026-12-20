@@ -1,6 +1,16 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-21 — Swagger /docs Authorize fixed (PR #18, on production)
+
+- `/docs` Authorize used FastAPI's OAuth2 password scheme: it POSTed a form to `/auth/login` (JSON only) -> always 422,
+  and the partner scheme shared its name. `main.py` now overrides `app.openapi` with one HTTP bearer scheme
+  (`BearerToken`) on every secured route. Docs only: runtime auth unchanged. Test: `tests/test_openapi_docs.py`.
+- 8a6f7d3, CI green (50672659196); beta /docs dialog checked in browser; merged as 45b54d2; prod openapi serves
+  `BearerToken`, backend up, no errors.
+- Owner access: a Super Admin login token (7 days) works on every endpoint; no long-lived owner key exists.
+  Offered (not started): owner API keys (named, expiring, revocable, hashed, audit-logged).
+
 ## 2026-12-20 — FR-U01 self-service account deletion (Google Play requirement)
 
 - Built for the Play Console "Data safety" account-deletion requirement: `GET /auth/me/deletion`, `POST /auth/me/delete`,
