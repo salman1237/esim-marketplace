@@ -32,7 +32,7 @@ from app.schemas.auth import (
 )
 from app.services.google_auth import GoogleTokenError, GoogleUnavailableError, verify_google_id_token
 from app.services.ledger_svc import LedgerService
-from app.services import agent_svc, notify_svc, referral_svc
+from app.services import account_deletion_svc, agent_svc, notify_svc, referral_svc
 from app.services.email_svc import EmailService
 from app.services.referral_settings_svc import event_amounts, get_referral_settings
 
@@ -163,6 +163,51 @@ async def change_password(
     current_user.must_change_password = False
     await db.commit()
     return {"status": "success", "message": "Password updated."}
+
+class DeleteAccountRequest(BaseModel):
+    confirm: str = Field(..., max_length=20)
+    password: Optional[str] = Field(None, max_length=256)
+
+
+@router.get("/me/deletion")
+async def account_deletion_check(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """FR-U01: whether this account can be deleted right now, and how to
+    confirm it. The app and the website show the blockers as-is."""
+    reasons = await account_deletion_svc.blockers(db, current_user)
+    return {
+        "can_delete": not reasons,
+        "blockers": reasons,
+        "requires_password": account_deletion_svc.requires_password(current_user),
+        "confirm_word": account_deletion_svc.CONFIRM_WORD,
+    }
+
+
+@router.post("/me/delete")
+@limiter.limit("5/minute")
+async def delete_my_account(
+    request: Request,
+    req: DeleteAccountRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """FR-U01: permanently delete your own account. See
+    app/services/account_deletion_svc.py for what is deleted and what is
+    kept for accounting. Being signed in isn't enough: the customer types the
+    confirmation word, and password accounts re-enter their password."""
+    if req.confirm.strip().upper() != account_deletion_svc.CONFIRM_WORD:
+        raise HTTPException(status_code=400, detail=f"Type {account_deletion_svc.CONFIRM_WORD} to confirm")
+    if account_deletion_svc.requires_password(current_user):
+        if not req.password or not verify_password(req.password, current_user.hashed_password):
+            raise HTTPException(status_code=400, detail="Your password is not correct")
+    reasons = await account_deletion_svc.blockers(db, current_user)
+    if reasons:
+        raise HTTPException(status_code=409, detail={"message": "This account can't be deleted yet", "blockers": reasons})
+    await account_deletion_svc.delete_account(db, current_user)
+    return {"status": "deleted"}
+
 
 @router.post("/forgot-password")
 @limiter.limit("5/minute")
