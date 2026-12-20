@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { User, ShieldCheck, ShieldAlert, LogOut, Wallet as WalletIcon, Mail, Phone, Upload } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAppSettings } from "@/lib/AppSettingsContext";
@@ -263,6 +264,11 @@ export default function ProfilePage() {
         <LogOut className="w-3.5 h-3.5" />
         <span>{t("common", "logout", "Sign Out")}</span>
       </button>
+
+      {/* FR-U01: Google Play requires account deletion to be easy to find. */}
+      <Link href="/account/delete" className="block text-center text-xs text-slate-500 hover:text-rose-700 mt-4">
+        Delete account
+      </Link>
     </div>
   );
 }

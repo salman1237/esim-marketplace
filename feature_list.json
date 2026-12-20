@@ -370,6 +370,19 @@
         "beta_check": "migration b4e1f7a92c30 applied; endpoints 401 unauthenticated; no Firebase key yet -> inbox-only",
         "pending": "real FCM delivery needs FIREBASE_SERVICE_ACCOUNT_JSON (user's Firebase project); production needs development -> main"
       }
+    },
+    {
+      "id": "FR-U01",
+      "behavior": "Self-service account deletion (Google Play requirement): GET /auth/me/deletion (blockers, requires_password), POST /auth/me/delete (confirm word + password for password accounts). Scrubs PII, deletes KYC docs/payout accounts/push/support/reset tokens, keeps orders/payments/withdrawals; disables the account. Public page triptel.co/account/delete + profile link.",
+      "verification": "cd backend && python -m pytest tests/test_account_deletion.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "commit": "1baaf6f",
+        "ci": "green (50574463252, full suite)",
+        "tests": "tests/test_account_deletion.py 7 (+ auth/partner 17 total) on Postgres 16",
+        "beta_check": "migration c5f2a8d14e71 applied on boot; /account/delete 200; /auth/me/deletion 401 unauthenticated",
+        "not_run": "no live deletion of a real account (would need a throwaway account); prod pending merge to main"
+      }
     }
   ]
 }

@@ -34,7 +34,9 @@ async def get_current_user(
     
     res = await db.execute(select(User).where(User.id == user_id))
     user = res.scalar_one_or_none()
-    if not user:
+    if not user or user.deleted_at is not None:
+        # A deleted account's old token is simply no longer valid (401), not
+        # "suspended" (403) -- the app then signs out cleanly.
         raise credentials_exception
     if user.status == UserStatus.SUSPENDED:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account suspended")

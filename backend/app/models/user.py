@@ -54,6 +54,11 @@ class User(Base):
     # the credential is treated as single-use: it gets the customer in,
     # and nothing that moves money works until they replace it.
     must_change_password = Column(Boolean, default=False, server_default=false(), nullable=False)
+    # FR-U01: set when the customer deleted their account. The row stays
+    # (orders, payments and withdrawals reference it and must be kept for
+    # accounting) but its personal data is scrubbed and status is SUSPENDED,
+    # which every sign-in path already rejects.
+    deleted_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
