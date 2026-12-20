@@ -1,6 +1,16 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-20 — FR-U01 self-service account deletion (Google Play requirement)
+
+- Built for the Play Console "Data safety" account-deletion requirement: `GET /auth/me/deletion`, `POST /auth/me/delete`,
+  `users.deleted_at` (migration c5f2a8d14e71), `triptel.co/account/delete` page + profile link. App side: Triptel-flutter FR-G19.
+- Anonymise, don't hard-delete: orders/payments/withdrawals reference users with no cascade and must be kept; PII scrubbed,
+  KYC docs+files / payout accounts / push / support tickets / reset tokens deleted; status SUSPENDED + deleted_at.
+- Blockers: DEFAULT wallet > 0, PENDING withdrawal, PAID/PROCESSING order, non-USER role or merchant/agent profile.
+- 1baaf6f, CI green (50574463252); beta: migration applied, page 200, API 401 unauthenticated.
+- Next: merge to main so the Play deletion URL resolves (Play flagged a 404 on it).
+
 ## 2026-12-20 — Push notifications backend on production (PR #16)
 
 - Merged `development` -> `main` as PR #16 (merge 3c78521) after CI 50527796899 went green on a62dd22.
