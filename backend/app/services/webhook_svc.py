@@ -12,6 +12,8 @@ from app.models.catalog import Country, Product
 from app.models.merchant import MerchantProfile
 from app.models.order import Order, OrderStatus
 from app.models.partner_api import WebhookDeliveryLog
+from app.models.user import User
+from app.services.partner_customer import is_placeholder_customer
 from app.services import esim_telemetry_svc
 from app.services.esim_links import esim_install_links
 from app.core.logging import get_logger
@@ -25,7 +27,10 @@ def _sign(body: bytes, secret: str) -> str:
     return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
-def serialize_partner_order(order: Order, esim_profile, product: Product | None, country_iso2: str | None) -> dict:
+def serialize_partner_order(
+    order: Order, esim_profile, product: Product | None, country_iso2: str | None,
+    customer_email: str | None = None,
+) -> dict:
     """The one shape a partner ever sees for an order - the POST/GET
     /partner/orders responses and the webhook body - so polling and
     webhooks can never disagree. Fields are only ever added here, never
@@ -36,6 +41,9 @@ def serialize_partner_order(order: Order, esim_profile, product: Product | None,
         "order_id": order.id,
         "order_no": order.order_no,
         "customer_reference": order.partner_customer_reference,
+        # Only the email the partner itself sent with `customer` - never the
+        # account's name or phone, which a partner may not already know.
+        "customer_email": customer_email,
         "status": order.status.value,
         "amount": str(order.total_amount),
         "currency": order.currency,
@@ -67,7 +75,9 @@ async def build_partner_order_payload(db: AsyncSession, order: Order, esim_profi
         select(Product, Country.iso2).join(Country, Product.country_id == Country.id).where(Product.id == order.product_id)
     )).first()
     product, iso2 = (row[0], row[1]) if row else (None, None)
-    return serialize_partner_order(order, esim_profile, product, iso2)
+    owner = await db.get(User, order.beneficiary_id) if order.beneficiary_id else None
+    email = None if not owner or is_placeholder_customer(owner) else owner.email
+    return serialize_partner_order(order, esim_profile, product, iso2, customer_email=email)
 
 
 async def deliver_webhook(db: AsyncSession, merchant: MerchantProfile, order: Order, esim_profile, attempt: int = 1) -> None:

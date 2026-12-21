@@ -396,6 +396,17 @@
         "beta_check": "migration c5f2a8d14e71 applied on boot; /account/delete 200; /auth/me/deletion 401 unauthenticated",
         "not_run": "no live deletion of a real account (would need a throwaway account); prod pending merge to main"
       }
+    },
+    {
+      "id": "FR-P01",
+      "behavior": "Partner API buys for a named customer: POST /partner/orders takes optional customer {email, name, phone, send_account_email}. An existing account with that email (case-insensitive) gets the eSIM and is never edited; otherwise an account is created (name, phone, phone-digits first password, must_change_password) and its sign-in details emailed naming the partner. Checked after the balance check, so a refused order opens no account. Order payload adds customer_email (only what the partner sent); a customer_reference replay for a different customer is 409. Named customers get the ESIM_READY push; placeholders and no-customer orders behave exactly as before.",
+      "verification": "cd backend && python -m pytest tests/test_partner_customer.py tests/test_partner_orders.py tests/test_buy_for_customer.py tests/test_push_events.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "tests": "tests/test_partner_customer.py 10 new; with all partner, buy-for-customer, push, checkout and fulfilment tests 110 passed on Postgres 16 (VPS throwaway containers)",
+        "frontend": "npx tsc --noEmit clean (api-docs page)",
+        "not_run": "no live partner order on beta/prod (would spend real wallet money); prod pending merge to main"
+      }
     }
   ]
 }
