@@ -207,3 +207,20 @@ async def test_event_texts_and_routing_data():
     assert (paid["title"], paid["data"]) == ("Withdrawal paid", {"type": "withdrawal", "withdrawal_id": "w1"})
     assert (topup["title"], topup["data"]) == ("Data added", {"type": "esim", "esim_id": "p1"})
     assert len(push_events.short("x" * 500)) == push_events.BODY_MAX
+
+
+async def test_the_real_dispatch_after_commit_reaches_the_inbox(client, db_session):
+    """No capture: a real commit hands the event to a real background task."""
+    import asyncio
+
+    user = await register_and_login(client, "pushrealdispatch")
+    await db_session.execute(select(PushNotification.id).limit(1))
+    push_events.wallet_credited(db_session, user_id=user["user_id"], ref=f"real-{user['user_id']}", manual=False)
+    with patch.object(push_svc, "service_account", return_value=None):
+        await db_session.commit()
+        assert push_events._tasks, "the commit should have started a send task"
+        await asyncio.gather(*list(push_events._tasks))
+    rows = (await db_session.execute(
+        select(PushNotification).where(PushNotification.user_id == user["user_id"])
+    )).scalars().all()
+    assert [(r.kind, r.title) for r in rows] == [("WALLET_CREDIT", "Wallet topped up")]
