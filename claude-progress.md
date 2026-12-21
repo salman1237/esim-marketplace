@@ -1,6 +1,21 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-22 — FR-P01 Partner API buys for a named customer (PR #20, on production)
+- `POST /partner/orders` takes optional `customer` {email, name, phone,
+  send_account_email}: existing account by email (case-insensitive) gets the eSIM
+  and is never edited; else one is created via the shared `resolve_beneficiary`
+  (name, phone, phone-digits first password) and sign-in details emailed naming the
+  partner. Resolved after the balance check. Payload adds `customer_email`; a
+  customer_reference replay for another customer is 409. Named customers get the
+  ESIM_READY push (`order_fulfilment.notify_esim_ready`); placeholders get nothing.
+- Without `customer`, unchanged (Ovigo). Old placeholder orders stay as they are.
+- Verified: 110 related tests on Postgres 16 (VPS); CI green (50866010866);
+  prod + beta openapi list PartnerCustomer, /api-docs documents it, unauthenticated
+  POST is 401, both backends up with no errors. No live partner order (real money).
+- Also: Triptel-flutter build 358 (f5326a7) — top-up cards without the leading icon,
+  checked on the phone; the phone runs that production APK.
+
 ## 2026-12-21 — FR-N04 customer event notifications (PR #19, on production)
 - Pushes + inbox entries for: support reply (staff/AI, skipped while the customer
   watches the chat), eSIM ready, order refunded/cancelled, wallet credit / deposit
