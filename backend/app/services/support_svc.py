@@ -25,6 +25,7 @@ from app.models.support import (
     support_message_products,
 )
 from app.models.user import User, UserRole
+from app.services import push_events
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
 from app.services.ws_manager import manager
 
@@ -345,6 +346,11 @@ async def post_message(
     ticket.status = TicketStatus.ANSWERED if (staff or is_ai) else TicketStatus.OPEN
     if not staff and not is_ai and ticket.resolved_at:
         ticket.resolved_at = None
+    if staff or is_ai:
+        # FR-N04: sent once this commits, unless they're watching the chat.
+        push_events.support_reply(
+            db, ticket=ticket, body=message.body, is_ai=is_ai, message_type=message_type.value,
+        )
     return message
 
 

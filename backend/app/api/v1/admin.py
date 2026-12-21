@@ -42,6 +42,7 @@ from app.schemas.settings import (
     UpdateBrandingRequest, CurrencyOverrideRequest, LanguageToggleRequest,
     LanguageCreateRequest, TranslationUpsertRequest, UpdatePaymentMethodsRequest, UpdateLegalDocumentRequest,
 )
+from app.services import push_events
 from app.services.ledger_svc import LedgerService
 from app.services import image_svc
 from app.services.payment_methods_svc import get_payment_methods, set_payment_methods
@@ -487,6 +488,7 @@ async def approve_manual_payment(
             description=f"Manual Deposit Approved ({p.amount} {p.currency})",
             idempotency_key=f"manual-payment-{p.id}"
         )
+        push_events.wallet_credited(db, user_id=p.user_id, ref=f"manual-payment-{p.id}", manual=True)
 
     await AuditService.log_action(
         db, actor_id=admin_user.id, actor_role=admin_user.role.value,
@@ -516,6 +518,7 @@ async def reject_manual_payment(
     p.status = ManualPaymentStatus.REJECTED
     p.reviewed_by_id = admin_user.id
     p.admin_notes = reason
+    push_events.deposit_rejected(db, user_id=p.user_id, payment_id=p.id, reason=reason)
 
     await AuditService.log_action(
         db, actor_id=admin_user.id, actor_role=admin_user.role.value,

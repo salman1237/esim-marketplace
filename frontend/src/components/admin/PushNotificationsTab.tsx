@@ -24,6 +24,12 @@ const KIND_LABEL: Record<string, string> = {
   ADMIN: "Staff",
   EXPIRY: "Plan expiring",
   LOW_DATA: "Low data",
+  SUPPORT_REPLY: "Support reply",
+  ESIM_READY: "eSIM ready",
+  ORDER_REFUNDED: "Order refunded",
+  WALLET_CREDIT: "Wallet",
+  WITHDRAWAL: "Withdrawal",
+  ESIM_TOPUP: "Data top-up",
 };
 
 function getToken() {

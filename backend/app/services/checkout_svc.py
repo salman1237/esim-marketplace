@@ -17,6 +17,7 @@ from app.models.order import Order, OrderStatus, ESIMProfile, ESIMStatus
 from app.models.catalog import Product
 from app.models.commission_tier import CommissionTier
 from app.models.wallet import Wallet, WalletLedgerEntry, WalletType, LedgerRefType
+from app.services import push_events
 from app.services.ledger_svc import LedgerService
 from app.services import agent_svc, referral_svc
 from app.services.vivape_adapter import VivaPeAdapter
@@ -672,6 +673,12 @@ async def _refund_order(
     # The single refund funnel, so a first-purchase referral reward tied to
     # this order is clawed back here rather than at each call site.
     await referral_svc.reverse_for_order(db, order.id, f"order {order.order_no} refunded")
+
+    # FR-N04: told once this commits.
+    push_events.order_refunded(
+        db, user_id=order.buyer_id, order_id=order.id, order_no=order.order_no,
+        cancelled=new_status == OrderStatus.CANCELLED,
+    )
 
     await AuditService.log_action(
         db, actor_id=actor_id, actor_role=actor_role,

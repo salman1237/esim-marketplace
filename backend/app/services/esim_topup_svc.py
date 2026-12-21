@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.catalog import Product
 from app.models.order import ESIMProfile, EsimTopup, EsimTopupStatus, PaymentMethod
 from app.models.wallet import LedgerRefType, WalletType
+from app.services import push_events
 from app.services.esimaccess_adapter import ESIMAccessAdapter, ESIMAccessError, decimal_to_scaled, scaled_to_decimal
 from app.services.ledger_svc import LedgerService
 from app.services.pricing_svc import get_selling_profit_pct, retail_price_for
@@ -143,6 +144,10 @@ async def purchase_topup(
     except ESIMAccessError as e:
         await _refund_topup(db, topup)
         topup.status = EsimTopupStatus.FAILED
+        push_events.esim_topup_done(
+            db, user_id=topup.buyer_id, topup_id=topup.id, profile_id=topup.esim_profile_id,
+            title=topup.title, ok=False,
+        )
         await db.commit()
         raise TopupNotAvailable(
             "The network declined this top-up. You have been refunded in full."
@@ -150,6 +155,10 @@ async def purchase_topup(
 
     topup.status = EsimTopupStatus.COMPLETED
     topup.completed_at = datetime.now(timezone.utc)
+    push_events.esim_topup_done(
+        db, user_id=topup.buyer_id, topup_id=topup.id, profile_id=topup.esim_profile_id,
+        title=topup.title, ok=True,
+    )
     await db.commit()
     return topup
 
@@ -237,10 +246,18 @@ async def complete_gateway_topup(db: AsyncSession, topup_id: str) -> EsimTopup |
                 description=f"Refund: top-up {topup.title} failed",
                 idempotency_key=f"topup-refund-{topup.id}",
             )
+            push_events.esim_topup_done(
+                db, user_id=topup.buyer_id, topup_id=topup.id, profile_id=topup.esim_profile_id,
+                title=topup.title, ok=False,
+            )
         await db.commit()
         return topup
 
     topup.status = EsimTopupStatus.COMPLETED
     topup.completed_at = datetime.now(timezone.utc)
+    push_events.esim_topup_done(
+        db, user_id=topup.buyer_id, topup_id=topup.id, profile_id=topup.esim_profile_id,
+        title=topup.title, ok=True,
+    )
     await db.commit()
     return topup

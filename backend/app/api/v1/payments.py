@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, require_password_changed
 from app.models.user import User
 from app.models.wallet import Wallet, WalletType, LedgerRefType
+from app.services import push_events
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
 from typing import Optional
 
@@ -401,6 +402,7 @@ async def shurjopay_callback(
         description=f"ShurjoPay Deposit: {amount_paid_bdt} BDT",
         idempotency_key=f"shurjopay-{order_id}"
     )
+    push_events.wallet_credited(db, user_id=user.id, ref=f"shurjopay-{order_id}", manual=False)
     await db.commit()
     return RedirectResponse(f"{settings.FRONTEND_BASE_URL}/wallet?topup=success", status_code=302)
 
