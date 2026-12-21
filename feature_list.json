@@ -372,6 +372,19 @@
       }
     },
     {
+      "id": "FR-N04",
+      "behavior": "Customer event pushes + inbox entries, sent only after the change commits: support reply (staff/AI; skipped while the customer watches the chat), eSIM ready, order refunded/cancelled, wallet credit / deposit rejected, withdrawal paid/rejected, eSIM top-up done/failed. Each opens the right app screen.",
+      "verification": "cd backend && python -m pytest tests/test_push_events.py tests/test_push_notifications.py tests/test_support.py tests/test_withdrawals.py tests/test_esimaccess_checkout.py",
+      "state": "passing",
+      "evidence": {
+        "commit": "d460e53 + 5f28580 (backend), merged to main as PR #19 (5afc886); app 296f2d7 + 6a41249 (Triptel-flutter main, build 357)",
+        "ci": "Tests green on d460e53 (50755836736) and 5f28580 (50756840772)",
+        "tests": "VPS Postgres 16: 149 related tests pass; test_push_events 12 incl. a real unmocked after-commit dispatch",
+        "production_check": "2026-12-21 on TMRV07P5G with build 357: staff reply from the admin panel with the app in the background -> SUPPORT_REPLY stored, sent_count 1, inbox row opens the ticket chat; second reply with the chat open -> shown live, no push stored. Dead tokens pruned (4 -> 1 device).",
+        "not_live_tested": "eSIM ready / refund / wallet / withdrawal / top-up events need real money; covered by tests through the real code paths"
+      }
+    },
+    {
       "id": "FR-U01",
       "behavior": "Self-service account deletion (Google Play requirement): GET /auth/me/deletion (blockers, requires_password), POST /auth/me/delete (confirm word + password for password accounts). Scrubs PII, deletes KYC docs/payout accounts/push/support/reset tokens, keeps orders/payments/withdrawals; disables the account. Public page triptel.co/account/delete + profile link.",
       "verification": "cd backend && python -m pytest tests/test_account_deletion.py && cd ../frontend && npx tsc --noEmit",
