@@ -132,7 +132,15 @@ Buys one eSIM. Your wallet is debited `retail_price` immediately; provisioning h
 **Request:**
 
 ```json
-{ "product_id": "a1b2c3d4-...", "customer_reference": "your-order-id-123" }
+{
+  "product_id": "a1b2c3d4-...",
+  "customer_reference": "your-order-id-123",
+  "customer": {
+    "email": "traveller@example.com",
+    "name": "Imran Bipu",
+    "phone": "+8801711223355"
+  }
+}
 ```
 
 **Response `200`** (the full order object, see §2.6, plus `idempotent_replay`):
@@ -142,6 +150,7 @@ Buys one eSIM. Your wallet is debited `retail_price` immediately; provisioning h
   "order_id": "e5f6a7b8-...",
   "order_no": "PTR-20260913-A1B2C3",
   "customer_reference": "your-order-id-123",
+  "customer_email": "traveller@example.com",
   "status": "PROCESSING",
   "amount": "4.5000",
   "currency": "EUR",
@@ -157,17 +166,34 @@ Buys one eSIM. Your wallet is debited `retail_price` immediately; provisioning h
 }
 ```
 
+#### Buying for a named customer: `customer` (optional)
+
+Send `customer` to put the eSIM on your customer's own Triptel account:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `email` | yes | The customer's email. |
+| `name` | no | Their name, up to 255 characters. |
+| `phone` | no | Their phone number, up to 50 characters. |
+| `send_account_email` | no, default `true` | Whether Triptel emails a **new** customer their sign-in details. |
+
+- **The email already has a Triptel account →** the eSIM goes on that account. Its name and phone are **never changed** by your order.
+- **No account yet →** one is created with that email, name and phone. Their first password is their phone number (digits only; a random one if no phone was sent), and they must change it at first sign-in. Unless you send `"send_account_email": false`, Triptel emails them these details, naming your business as the one who set it up.
+- Either way, the customer sees the eSIM in the Triptel app and website, and gets an "eSIM ready" notification there when it's delivered. Triptel does **not** email them the eSIM itself; delivering it is still yours (webhook / polling).
+- The order comes back with `customer_email` set. You get the same response whether the account already existed or was just created.
+- Without `customer`, the order belongs to an unnamed customer, exactly as before.
+
 #### Idempotency: always send `customer_reference`
 
 `customer_reference` is optional, but **strongly recommended**. It makes retries safe:
 
 - Sending the **same** `customer_reference` with the **same** `product_id` again returns the **original** order (`"idempotent_replay": true`) and **does not charge your wallet again** — whatever state that order is in now.
-- Sending the same `customer_reference` with a **different** `product_id` returns `409`.
+- Sending the same `customer_reference` with a **different** `product_id`, or a different `customer.email`, returns `409`.
 - Without a `customer_reference`, every call is a new purchase. If your request times out and you retry, you may buy two eSIMs.
 
 Use one unique value per eSIM you intend to sell, such as your own order ID. Up to 255 characters.
 
-**Errors:** `400` insufficient wallet balance (no order created, nothing charged) · `404` product not found or inactive · `409` `customer_reference` reused for a different product.
+**Errors:** `400` insufficient wallet balance (no order created, nothing charged, no account created) · `404` product not found or inactive · `409` `customer_reference` reused for a different product or customer · `422` invalid request, e.g. a malformed `customer.email`.
 
 **After `PROCESSING`:**
 - **Success →** `COMPLETED`; `iccid`, `lpa_string`, `qr_code_data`, `smdp_address`, `matching_id` and `install_links` are filled in; commission is credited.
@@ -200,6 +226,7 @@ Orders you placed through this API, newest first — for reconciliation and supp
 | `order_id` | Our ID. Use it for `GET /orders/{order_id}`. |
 | `order_no` | Human-readable number (`PTR-...`) — quote it to support. |
 | `customer_reference` | Your reference, echoed back. |
+| `customer_email` | The `customer.email` you sent; `null` for an order without `customer`. |
 | `status` | `PROCESSING`, `COMPLETED` or `FAILED`. |
 | `amount`, `currency` | What your wallet was charged, e.g. `"4.5000"`, `"EUR"`. |
 | `product` | `id`, `title`, `country_iso2`, `data_amount_gb`, `is_unlimited`, `validity_days` at the time of the order. |
@@ -327,7 +354,7 @@ Errors always carry a human-readable `detail`:
 | `400` | Invalid input or business rule (e.g. insufficient balance) | Don't retry unchanged; top up or fix the request |
 | `401` | Missing/expired/invalid token, or invalid/revoked API key | Get a new token; if the key itself fails, contact us |
 | `404` | Not found, or not yours (deliberately indistinguishable) | Check the ID |
-| `409` | `customer_reference` already used for a different product | Use a new reference |
+| `409` | `customer_reference` already used for a different product or customer | Use a new reference |
 | `422` | Request body/query failed validation | Fix the request |
 | `429` | Rate limited | Back off and retry |
 | `5xx` | Temporary server problem | Retry with backoff (with the same `customer_reference` for orders) |

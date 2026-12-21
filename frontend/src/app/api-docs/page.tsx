@@ -223,14 +223,28 @@ curl -s https://triptel.co/api/v1/partner/me \\
             </p>
             <CodeBlock label="Request">{`{
   "product_id": "a1b2c3d4-...",
-  "customer_reference": "your-internal-order-id-123"
+  "customer_reference": "your-internal-order-id-123",
+  "customer": {
+    "email": "traveller@example.com",
+    "name": "Imran Bipu",
+    "phone": "+8801711223355"
+  }
 }`}</CodeBlock>
             <p>The response is the full order object (see <IC>GET /orders/{"{order_id}"}</IC> below) plus <IC>idempotent_replay</IC>.</p>
+
+            <p className="font-semibold text-slate-900">Buying for a named customer (optional customer object)</p>
+            <ul className="list-disc ps-5 space-y-1.5">
+              <li><IC>customer.email</IC> is required inside it; <IC>name</IC> and <IC>phone</IC> are optional.</li>
+              <li><strong>Email already has a Triptel account</strong> &mdash; the eSIM goes on that account. Its name and phone are never changed by your order.</li>
+              <li><strong>No account yet</strong> &mdash; one is created with that email, name and phone. The first password is their phone number (digits only; random if no phone), changed at first sign-in. Triptel emails them these details, naming your business, unless you send <IC>{`"send_account_email": false`}</IC>.</li>
+              <li>Either way the customer sees the eSIM in the Triptel app and website and gets an &ldquo;eSIM ready&rdquo; notification there. Triptel does not email them the eSIM itself &mdash; delivery is still yours.</li>
+              <li>The order comes back with <IC>customer_email</IC> set, the same whether the account existed or was created. Without <IC>customer</IC> nothing changes.</li>
+            </ul>
 
             <p className="font-semibold text-slate-900">Always send customer_reference &mdash; it makes retries safe</p>
             <ul className="list-disc ps-5 space-y-1.5">
               <li>The <strong>same</strong> <IC>customer_reference</IC> with the same <IC>product_id</IC> returns the <strong>original</strong> order (<IC>{`"idempotent_replay": true`}</IC>) and <strong>never charges your wallet again</strong>.</li>
-              <li>The same <IC>customer_reference</IC> with a different <IC>product_id</IC> returns <IC>409</IC>.</li>
+              <li>The same <IC>customer_reference</IC> with a different <IC>product_id</IC> or <IC>customer.email</IC> returns <IC>409</IC>.</li>
               <li>Without one, every call is a new purchase &mdash; a retried timeout can buy two eSIMs. Use one unique value per eSIM you sell, e.g. your own order ID.</li>
             </ul>
 
@@ -240,7 +254,7 @@ curl -s https://triptel.co/api/v1/partner/me \\
               <li><strong>Failure</strong> &mdash; order becomes <IC>FAILED</IC>, no eSIM is issued, and the full amount is refunded to your wallet automatically. No commission is paid on a failed order.</li>
               <li>If our server restarts mid-order, a recovery job still settles it within minutes &mdash; a <IC>PROCESSING</IC> order always ends as <IC>COMPLETED</IC> or <IC>FAILED</IC>.</li>
             </ul>
-            <p className="text-xs text-slate-500"><IC>400</IC> insufficient wallet balance (nothing charged) &middot; <IC>404</IC> product not found/inactive &middot; <IC>409</IC> customer_reference reused for another product &middot; rate limit 30/minute.</p>
+            <p className="text-xs text-slate-500"><IC>400</IC> insufficient wallet balance (nothing charged) &middot; <IC>404</IC> product not found/inactive &middot; <IC>409</IC> customer_reference reused for another product or customer &middot; <IC>422</IC> invalid request (e.g. bad email) &middot; rate limit 30/minute.</p>
           </Endpoint>
 
           <Endpoint method="GET" path="/orders/{order_id}">
@@ -249,6 +263,7 @@ curl -s https://triptel.co/api/v1/partner/me \\
   "order_id": "e5f6a7b8-...",
   "order_no": "PTR-20260913-A1B2C3",
   "customer_reference": "your-order-id-123",
+  "customer_email": "traveller@example.com",
   "status": "COMPLETED",
   "amount": "4.5000",
   "currency": "EUR",

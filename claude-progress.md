@@ -1,6 +1,19 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-21 — FR-N04 customer event notifications (PR #19, on production)
+- Pushes + inbox entries for: support reply (staff/AI, skipped while the customer
+  watches the chat), eSIM ready, order refunded/cancelled, wallet credit / deposit
+  rejected, withdrawal paid/rejected, eSIM top-up done/failed. `push_events.queue()`
+  parks them on the session; sent after commit from a background task.
+- App (Triptel-flutter build 357): taps open the chat / eSIM / wallet / withdrawal
+  history; Sign up with Google on Create account; eSIM details countdown ticks,
+  top-up plan cards, Receipt/Share/Report icons.
+- Verified on production with the phone: staff reply -> push delivered and opens
+  the chat; reply while the chat is open -> live only, no push.
+- Next: the phone runs the GitHub APK (Play copy uninstalled at the user's request);
+  upload build 357's AAB to closed testing and reinstall from Play.
+
 ## 2026-12-21 — Swagger /docs Authorize fixed (PR #18, on production)
 
 - `/docs` Authorize used FastAPI's OAuth2 password scheme: it POSTed a form to `/auth/login` (JSON only) -> always 422,

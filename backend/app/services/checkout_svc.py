@@ -19,6 +19,7 @@ from app.models.commission_tier import CommissionTier
 from app.models.wallet import Wallet, WalletLedgerEntry, WalletType, LedgerRefType
 from app.services import push_events
 from app.services.ledger_svc import LedgerService
+from app.services.partner_customer import PLACEHOLDER_EMAIL_DOMAIN
 from app.services import agent_svc, referral_svc
 from app.services.vivape_adapter import VivaPeAdapter
 from app.services.esimaccess_adapter import (
@@ -83,6 +84,7 @@ async def resolve_beneficiary(
     beneficiary_username: str | None,
     beneficiary_email: str | None,
     beneficiary_phone: str | None = None,
+    beneficiary_name: str | None = None,
 ) -> tuple[str, dict | None]:
     """Who the eSIM belongs to, and the credentials if an account was made.
 
@@ -128,6 +130,9 @@ async def resolve_beneficiary(
             username=await _unique_username(db, email),
             hashed_password=get_password_hash(password),
             phone=(beneficiary_phone or "").strip() or None,
+            # Only on an account made here: an existing customer's own name
+            # is never overwritten by whoever is buying for them.
+            full_name=(beneficiary_name or "").strip() or None,
             role=UserRole.USER,
             # The phone is a way in, not a password they chose.
             must_change_password=True,
@@ -148,7 +153,7 @@ async def resolve_beneficiary(
         # placeholder is right here and wrong anywhere an email was typed.
         auto_username = f"user_{uuid.uuid4().hex[:8]}"
         new_user = User(
-            email=f"{auto_username}@customer.esim.local",
+            email=f"{auto_username}@{PLACEHOLDER_EMAIL_DOMAIN}",
             username=auto_username,
             hashed_password=get_password_hash(uuid.uuid4().hex),
             role=UserRole.USER,

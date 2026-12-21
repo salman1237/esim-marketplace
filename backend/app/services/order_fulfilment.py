@@ -35,6 +35,7 @@ from app.services.checkout_svc import (
 from app.services import day_pass_svc, esim_telemetry_svc, notify_svc, referral_svc
 from app.services.email_svc import EmailService
 from app.services.webhook_svc import deliver_webhook
+from app.services.partner_customer import is_placeholder_customer
 
 logger = get_logger(__name__)
 
@@ -113,18 +114,28 @@ async def _finish(db, order: Order, product: Product, buyer: User, profile, *, e
         except Exception as e:
             # A referral must never cost a customer their delivered eSIM.
             logger.warning("referral_first_purchase_grant_failed", order_id=order.id, error=str(e))
-        if not _is_partner_order(order):
-            # FR-N04: the eSIM's owner (a merchant may have bought it for them).
-            # The profile's id is only assigned when it's flushed.
-            if profile.id is None:
-                await db.flush()
-            push_events.esim_ready(
-                db, user_id=order.beneficiary_id, order_id=order.id, order_no=order.order_no,
-                profile_id=profile.id, product_title=day_pass_svc.plan_for(order, product).title_en,
-            )
+        await notify_esim_ready(db, order, product, profile)
     await db.commit()
     if profile and email:
         await _send_confirmation(db, order, product, profile)
+
+
+async def notify_esim_ready(db, order: Order, product: Product, profile) -> None:
+    """FR-N04: tells the eSIM's owner it is ready (a merchant or a partner
+    may have bought it for them). Queued on `db`, so it goes out only once
+    the caller commits. A partner order's unnamed placeholder customer can't
+    sign in to see it, so it gets nothing."""
+    if _is_partner_order(order):
+        owner = await db.get(User, order.beneficiary_id)
+        if not owner or is_placeholder_customer(owner):
+            return
+    # The profile's id is only assigned when it's flushed.
+    if profile.id is None:
+        await db.flush()
+    push_events.esim_ready(
+        db, user_id=order.beneficiary_id, order_id=order.id, order_no=order.order_no,
+        profile_id=profile.id, product_title=day_pass_svc.plan_for(order, product).title_en,
+    )
 
 
 def _is_partner_order(order: Order) -> bool:

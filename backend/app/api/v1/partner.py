@@ -5,7 +5,7 @@ from decimal import Decimal
 from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
@@ -25,6 +25,8 @@ from app.services.checkout_svc import get_effective_commission_rate, resolve_ben
 from app.services.supplier_settings_svc import get_enabled_suppliers, supplier_visible_filter
 from app.services.ledger_svc import LedgerService
 from app.services.webhook_svc import deliver_webhook, build_partner_order_payload
+from app.services.email_svc import EmailService
+from app.services.order_fulfilment import notify_esim_ready
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -136,9 +138,50 @@ async def get_partner_profile(
     }
 
 
+class PartnerCustomer(BaseModel):
+    """The person the eSIM is for. If a Triptel account already has this
+    email, the eSIM goes on that account; otherwise one is created for them
+    with this name and phone - the same rule as "buy for a customer" on the
+    website, so a customer ends up with one account however they bought."""
+    email: EmailStr
+    name: Optional[str] = Field(default=None, max_length=255)
+    phone: Optional[str] = Field(default=None, max_length=50)
+    # A new account's sign-in details are emailed to the customer unless the
+    # partner tells them itself (a white-label partner may not want a
+    # Triptel-branded email reaching its customers).
+    send_account_email: bool = True
+
+
 class PartnerOrderCreateRequest(BaseModel):
     product_id: str
     customer_reference: Optional[str] = None
+    # Optional: without it the order belongs to an unnamed placeholder
+    # customer, exactly as before this field existed.
+    customer: Optional[PartnerCustomer] = None
+
+
+async def _send_customer_account_email(new_account: dict, created_by: str, order_no: str) -> None:
+    """Runs after the order is committed, in its own session, so neither
+    a slow mail server nor a mail failure touches the partner's response
+    or the paid order."""
+    async with AsyncSessionLocal() as mail_db:
+        try:
+            await EmailService.send_account_created(
+                mail_db, new_account["email"],
+                username=new_account["username"],
+                password=new_account["password"],
+                password_is_phone=new_account["password_is_phone"],
+                created_by=created_by,
+                for_order=order_no,
+            )
+        except Exception as e:
+            logger.warning("partner_customer_account_email_failed", order_no=order_no, error=str(e))
+
+
+def _spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 async def _process_partner_order_background(order_id: str):
@@ -166,6 +209,7 @@ async def _process_partner_order_background(order_id: str):
                 # doesn't, and the merchant must not also keep commission
                 # on a sale that didn't happen.
                 await distribute_commission(bg_db, order, Decimal(str(order.total_amount)), buyer)
+                await notify_esim_ready(bg_db, order, product, profile)
 
             await bg_db.commit()
 
@@ -204,6 +248,13 @@ async def create_partner_order(
                     status_code=409,
                     detail="customer_reference was already used for an order of a different product",
                 )
+            if req.customer:
+                owner = await db.get(User, existing.beneficiary_id)
+                if not owner or (owner.email or "").lower() != req.customer.email.lower():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="customer_reference was already used for an order for a different customer",
+                    )
             # A retry of an order we already accepted (e.g. the response was
             # lost to a timeout): hand back that order, never charge again.
             payload = await build_partner_order_payload(db, existing, existing.esim_profile)
@@ -219,11 +270,21 @@ async def create_partner_order(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found or inactive")
 
-    beneficiary_id, _ = await resolve_beneficiary(db, ctx.user, True, True, None, None)
-
     total_cost = Decimal(str(product.retail_price))
     if not wallet or Decimal(str(wallet.balance)) < total_cost:
         raise HTTPException(status_code=400, detail="Insufficient wallet balance. Please top up.")
+
+    # After the balance check, so a refused order never opens an account.
+    customer = req.customer
+    try:
+        beneficiary_id, new_account = await resolve_beneficiary(
+            db, ctx.user, True, True, None,
+            customer.email if customer else None,
+            customer.phone if customer else None,
+            beneficiary_name=customer.name if customer else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     order_no = f"PTR-{bd_datestamp()}-{uuid.uuid4().hex[:6].upper()}"
     order = Order(
@@ -257,9 +318,11 @@ async def create_partner_order(
     # provisioning has actually succeeded - see _process_partner_order_background.
     await db.commit()
 
-    task = asyncio.create_task(_process_partner_order_background(order.id))
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    _spawn(_process_partner_order_background(order.id))
+    if new_account and customer.send_account_email:
+        _spawn(_send_customer_account_email(
+            new_account, ctx.merchant.business_name or ctx.user.full_name or ctx.user.username, order.order_no,
+        ))
 
     payload = await build_partner_order_payload(db, order, None)
     return {**payload, "idempotent_replay": False}
