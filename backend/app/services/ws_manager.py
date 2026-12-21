@@ -27,12 +27,17 @@ class ConnectionManager:
     def __init__(self) -> None:
         self._ticket_sockets: Dict[str, Set[Any]] = {}
         self._queue_sockets: Set[Any] = set()
+        # The ticket sockets that belong to customers (not staff), so a push
+        # for a reply can be skipped while the customer is watching live.
+        self._customer_sockets: Set[Any] = set()
         logger.info("ws_manager_instance_created", manager_id=id(self))
 
     # --- per-ticket channel ---------------------------------------------
 
-    def connect_ticket(self, ticket_id: str, websocket: Any) -> None:
+    def connect_ticket(self, ticket_id: str, websocket: Any, *, staff: bool = False) -> None:
         self._ticket_sockets.setdefault(ticket_id, set()).add(websocket)
+        if not staff:
+            self._customer_sockets.add(websocket)
         logger.info(
             "ws_ticket_connected",
             manager_id=id(self),
@@ -42,6 +47,7 @@ class ConnectionManager:
         )
 
     def disconnect_ticket(self, ticket_id: str, websocket: Any) -> None:
+        self._customer_sockets.discard(websocket)
         sockets = self._ticket_sockets.get(ticket_id)
         if sockets is None:
             return
@@ -82,6 +88,10 @@ class ConnectionManager:
 
     def ticket_connection_count(self, ticket_id: str) -> int:
         return len(self._ticket_sockets.get(ticket_id, ()))
+
+    def customer_watching(self, ticket_id: str) -> bool:
+        """True while the ticket's customer has its chat open (FR-N04)."""
+        return any(ws in self._customer_sockets for ws in self._ticket_sockets.get(ticket_id, ()))
 
     # --- staff queue channel ---------------------------------------------
 

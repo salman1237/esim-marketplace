@@ -24,6 +24,7 @@ from app.models.merchant import MerchantProfile
 from app.models.order import Order, OrderStatus
 from app.models.referral import ReferralEvent
 from app.models.user import User
+from app.services import push_events
 from app.services.checkout_svc import (
     EsimNotReadyYet,
     provision_esim,
@@ -112,6 +113,15 @@ async def _finish(db, order: Order, product: Product, buyer: User, profile, *, e
         except Exception as e:
             # A referral must never cost a customer their delivered eSIM.
             logger.warning("referral_first_purchase_grant_failed", order_id=order.id, error=str(e))
+        if not _is_partner_order(order):
+            # FR-N04: the eSIM's owner (a merchant may have bought it for them).
+            # The profile's id is only assigned when it's flushed.
+            if profile.id is None:
+                await db.flush()
+            push_events.esim_ready(
+                db, user_id=order.beneficiary_id, order_id=order.id, order_no=order.order_no,
+                profile_id=profile.id, product_title=day_pass_svc.plan_for(order, product).title_en,
+            )
     await db.commit()
     if profile and email:
         await _send_confirmation(db, order, product, profile)

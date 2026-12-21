@@ -124,7 +124,7 @@ async def ticket_socket(websocket: WebSocket, ticket_id: str, token: Optional[st
         return
 
     await websocket.accept()
-    manager.connect_ticket(ticket_id, websocket)
+    manager.connect_ticket(ticket_id, websocket, staff=is_staff_viewer)
     try:
         while True:
             data = await websocket.receive_json()

@@ -30,6 +30,7 @@ from app.models.withdrawal import (
     WithdrawalStatus,
     new_reference_no,
 )
+from app.services import push_events
 from app.services.currency_svc import CurrencyService
 from app.services.email_svc import EmailService
 from app.services.ledger_svc import LedgerService
@@ -196,6 +197,9 @@ async def approve_withdrawal(
     request.proof_filename = proof_filename
     request.reviewed_by_id = admin.id
     request.reviewed_at = datetime.now(timezone.utc)
+    push_events.withdrawal_decided(
+        db, user_id=request.user_id, request_id=request.id, reference_no=request.reference_no, paid=True,
+    )
     return request
 
 
@@ -225,6 +229,10 @@ async def reject_withdrawal(
     request.reviewed_by_id = admin.id
     request.reviewed_at = datetime.now(timezone.utc)
     await _return_held_balance(db, request, "Withdrawal rejected")
+    push_events.withdrawal_decided(
+        db, user_id=request.user_id, request_id=request.id, reference_no=request.reference_no,
+        paid=False, reason=reason,
+    )
     return request
 
 
