@@ -1,6 +1,16 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-22 — Android App Links for /track (PR #21, on production)
+- `frontend/public/.well-known/assetlinks.json` for co.triptel.app: Play app-signing
+  key (DB:2C:19:…:93:E1) + upload key (BD:70:76:…:5D:B6). Play Console had both
+  domains failing deep-link validation (404 before).
+- triptel.co + beta serve it (200 application/json); Google's Digital Asset Links
+  API lists both statements on both domains.
+- App: `/track` intent filter now `android:autoVerify="true"` (Triptel-flutter
+  8b22419, build 359). Not yet checked on a device (phone disconnected).
+- Next: upload build 359's AAB to closed testing; Play's warning clears for that version.
+
 ## 2026-12-22 — FR-P01 Partner API buys for a named customer (PR #20, on production)
 - `POST /partner/orders` takes optional `customer` {email, name, phone,
   send_account_email}: existing account by email (case-insensitive) gets the eSIM
