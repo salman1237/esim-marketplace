@@ -405,7 +405,10 @@
       "evidence": {
         "tests": "tests/test_partner_customer.py 10 new; with all partner, buy-for-customer, push, checkout and fulfilment tests 110 passed on Postgres 16 (VPS throwaway containers)",
         "frontend": "npx tsc --noEmit clean (api-docs page)",
-        "not_run": "no live partner order on beta/prod (would spend real wallet money); prod pending merge to main"
+        "not_run": "no live partner order on beta/prod (would buy a real eSIM)",
+        "commit": "f97cce3",
+        "ci": "green (50866010866, full suite)",
+        "prod_check": "PR #20 merged (3604d57); triptel.co + beta openapi expose PartnerCustomer {email,name,phone,send_account_email}; /api-docs documents it; unauthenticated POST /partner/orders 401; esim-backend restarted with no errors"
       }
     }
   ]

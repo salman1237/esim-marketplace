@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "co.triptel.app",
+      "sha256_cert_fingerprints": [
+        "DB:2C:19:AC:0F:A8:DC:5C:8F:9F:F5:FD:9B:53:66:DA:1E:A5:C8:61:0F:C1:5D:3D:E1:58:85:B8:70:08:93:E1",
+        "BD:70:76:93:D8:FA:72:C3:B9:16:3A:5E:23:6E:FE:D9:94:CA:83:B9:80:58:E3:3E:18:9B:DD:C2:9C:C6:5D:B6"
+      ]
+    }
+  }
+]
