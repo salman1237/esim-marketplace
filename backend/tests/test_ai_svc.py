@@ -23,6 +23,17 @@ from conftest import create_test_product, register_and_login
 
 pytestmark = pytest.mark.asyncio
 
+_real_maybe_auto_reply = ai_svc.maybe_auto_reply
+
+
+@pytest.fixture(autouse=True)
+def _no_background_reply(monkeypatch):
+    """Opening a ticket starts a background reply, which now decides whether
+    the assistant is configured itself (an admin setting). These tests drive
+    reply()/generate_and_post directly with a scripted model, so a stray
+    background run would eat that script."""
+    monkeypatch.setattr(ai_svc, "maybe_auto_reply", lambda *a, **k: None)
+
 
 def _configure_azure(monkeypatch):
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", "test-key", raising=False)
@@ -350,7 +361,10 @@ async def test_ai_resume_turns_it_back_on_staff_only(client, db_session, promote
     assert resumed.json()["ai_enabled"] is True
 
 
-async def test_maybe_auto_reply_skips_staff_messages_disabled_tickets_and_unconfigured(monkeypatch):
+async def test_maybe_auto_reply_skips_staff_messages_and_disabled_tickets(monkeypatch):
+    """Whether the assistant is configured and switched on is an admin
+    setting, checked inside generate_and_post (before the typing
+    indicator) - see test_ai_assistant_config.py."""
     calls = []
 
     async def _fake(db, ticket_id):
@@ -358,15 +372,14 @@ async def test_maybe_auto_reply_skips_staff_messages_disabled_tickets_and_unconf
 
     monkeypatch.setattr(ai_svc, "generate_and_post", _fake)
     _configure_azure(monkeypatch)
-    ai_svc.maybe_auto_reply("t1", is_customer_message=False, ai_enabled=True)
-    ai_svc.maybe_auto_reply("t2", is_customer_message=True, ai_enabled=False)
+    _real_maybe_auto_reply("t1", is_customer_message=False, ai_enabled=True)
+    _real_maybe_auto_reply("t2", is_customer_message=True, ai_enabled=False)
     await asyncio.sleep(0)
     assert calls == []
 
-    monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", "", raising=False)
-    ai_svc.maybe_auto_reply("t3", is_customer_message=True, ai_enabled=True)
+    _real_maybe_auto_reply("t3", is_customer_message=True, ai_enabled=True)
     await asyncio.sleep(0)
-    assert calls == []
+    assert calls == ["t3"]
 
 
 async def test_posting_a_message_triggers_the_auto_reply_wiring_correctly(client, db_session, promote_role, monkeypatch):

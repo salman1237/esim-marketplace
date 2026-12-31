@@ -11,6 +11,15 @@ async function fetchApi(endpoint: string, options: RequestInit = {}) {
   return res.json();
 }
 
+/** The admin console's AI assistant form. A blank api_key keeps the saved one. */
+export type AiAssistantForm = {
+  enabled: boolean;
+  use_custom: boolean;
+  endpoint?: string;
+  deployment?: string;
+  api_key?: string;
+};
+
 export type SalesReportParams = {
   date_from?: string;
   date_to?: string;
@@ -333,6 +342,10 @@ export const api = {
   updateShurjoPayConfig: (token: string, data: { mode: string; username: string; password?: string; prefix: string }) => fetchApi("/api/v1/admin/payment-gateways/shurjopay", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
   resetShurjoPayConfig: (token: string) => fetchApi("/api/v1/admin/payment-gateways/shurjopay", { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
   testShurjoPayConfig: (token: string, data?: { mode: string; username: string; password?: string; prefix: string }) => fetchApi("/api/v1/admin/payment-gateways/shurjopay/test", { method: "POST", headers: { Authorization: `Bearer ${token}` }, ...(data ? { body: JSON.stringify(data) } : {}) }),
+  getAiAssistantConfig: (token: string) => fetchApi("/api/v1/admin/ai-assistant", { headers: { Authorization: `Bearer ${token}` } }),
+  updateAiAssistantConfig: (token: string, data: AiAssistantForm) => fetchApi("/api/v1/admin/ai-assistant", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(data) }),
+  resetAiAssistantConfig: (token: string) => fetchApi("/api/v1/admin/ai-assistant", { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
+  testAiAssistantConfig: (token: string, data?: AiAssistantForm) => fetchApi("/api/v1/admin/ai-assistant/test", { method: "POST", headers: { Authorization: `Bearer ${token}` }, ...(data ? { body: JSON.stringify(data) } : {}) }),
   getAdminPaymentMethods: (token: string) => fetchApi("/api/v1/admin/payment-methods", { headers: { Authorization: `Bearer ${token}` } }),
   updateAdminPaymentMethods: (token: string, methods: any[]) => fetchApi("/api/v1/admin/payment-methods", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ methods }) }),
   getFinanceSummary: (token: string, params: { date_from?: string; date_to?: string }) => fetchApi(`/api/v1/admin/finance/summary?${salesReportQuery(params)}`, { headers: { Authorization: `Bearer ${token}` } }),
