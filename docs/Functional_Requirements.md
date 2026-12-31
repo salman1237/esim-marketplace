@@ -201,6 +201,11 @@ vector DB (DECISIONS.md).
   order belongs to the ticket's customer (`_check_ticket_owner_order`).
   An AI answer leaves the ticket ANSWERED (waiting on the customer); a
   handoff moves it back to OPEN.
+- **FR-C517 AI assistant settings in the admin console.** Super Admin
+  card: AI replies on/off, and either the server's connection or a custom
+  endpoint + model + API key, with "Test connection" before saving. Applies
+  to the next customer message; key stored encrypted, shown only as its
+  last 4 characters, never audited; a new endpoint needs the key again.
 
 ## J. Mobile (separate repo, built second)
 Tracked in `Triptel-flutter/docs/Functional_Requirements.md` as its own

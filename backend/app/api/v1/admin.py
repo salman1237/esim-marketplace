@@ -48,7 +48,7 @@ from app.services import image_svc
 from app.services.payment_methods_svc import get_payment_methods, set_payment_methods
 from app.services.legal_content_svc import LEGAL_TITLES, get_legal_document, save_legal_document
 from app.services import (
-    agent_svc, discount_svc, esim_telemetry_svc, gateway_config_svc, notify_svc,
+    ai_config_svc, ai_svc, agent_svc, discount_svc, esim_telemetry_svc, gateway_config_svc, notify_svc,
     referral_settings_svc, referral_svc, topup_limits_svc, withdrawal_settings_svc, withdrawal_svc,
 )
 from app.services.admin_overview_svc import build_overview
@@ -930,6 +930,77 @@ async def test_shurjopay_settings(req: Optional[ShurjoPayConfigRequest] = None, 
         return {"ok": True, "mode": config.mode, "store_id": data.get("store_id"), "message": "Connected - ShurjoPay accepted these credentials"}
     message = (data.get("message") or data.get("sp_message")) if isinstance(data, dict) else None
     return {"ok": False, "mode": config.mode, "message": message or "ShurjoPay rejected these credentials"}
+
+
+class AIAssistantConfigRequest(BaseModel):
+    enabled: bool = True
+    # False: connect with the server's AZURE_OPENAI_* settings.
+    use_custom: bool = False
+    endpoint: Optional[str] = Field(default=None, max_length=300)
+    deployment: Optional[str] = Field(default=None, max_length=64)
+    # Blank keeps the saved key (same endpoint only) - it is never sent back.
+    api_key: Optional[str] = Field(default=None, max_length=512)
+
+
+async def _ai_candidate(db: AsyncSession, req: AIAssistantConfigRequest):
+    try:
+        return await ai_config_svc.candidate_config(
+            db, enabled=req.enabled, use_custom=req.use_custom,
+            endpoint=req.endpoint, deployment=req.deployment, api_key=req.api_key,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/ai-assistant", dependencies=[Depends(require_super_admin)])
+async def get_ai_assistant_settings(db: AsyncSession = Depends(get_db)):
+    return await ai_config_svc.describe_ai_config(db)
+
+
+@router.put("/ai-assistant", dependencies=[Depends(require_super_admin)])
+async def update_ai_assistant_settings(
+    req: AIAssistantConfigRequest,
+    request: Request,
+    admin_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    config = await _ai_candidate(db, req)
+    change = await ai_config_svc.save_ai_config(db, config, admin_user.id)
+    await AuditService.log_action(
+        db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+        action="UPDATE_AI_ASSISTANT_CONFIG", before_state=change["before"], after_state=change["after"],
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await db.commit()
+    return await ai_config_svc.describe_ai_config(db)
+
+
+@router.delete("/ai-assistant", dependencies=[Depends(require_super_admin)])
+async def reset_ai_assistant_settings(
+    request: Request,
+    admin_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Removes everything saved here; the server's settings apply again, switched on."""
+    if await ai_config_svc.clear_ai_config(db):
+        await AuditService.log_action(
+            db, actor_id=admin_user.id, actor_role=admin_user.role.value,
+            action="RESET_AI_ASSISTANT_CONFIG",
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    await db.commit()
+    return await ai_config_svc.describe_ai_config(db)
+
+
+@router.post("/ai-assistant/test", dependencies=[Depends(require_super_admin)])
+async def test_ai_assistant_settings(req: Optional[AIAssistantConfigRequest] = None, db: AsyncSession = Depends(get_db)):
+    """Sends one tiny request with the form's values (or the connection in
+    use) to confirm it works before customers depend on it. Ignores the
+    on/off switch: it tests the connection, not whether replies are on."""
+    config = await _ai_candidate(db, req) if req else await ai_config_svc.get_ai_config(db)
+    return await ai_svc.check_connection(config)
 
 
 @router.get("/payment-methods", dependencies=[Depends(require_admin)])

@@ -410,6 +410,17 @@
         "ci": "green (50866010866, full suite)",
         "prod_check": "PR #20 merged (3604d57); triptel.co + beta openapi expose PartnerCustomer {email,name,phone,send_account_email}; /api-docs documents it; unauthenticated POST /partner/orders 401; esim-backend restarted with no errors"
       }
+    },
+    {
+      "id": "FR-C517",
+      "behavior": "AI assistant settings in the admin console (Super Admin): AI replies on/off, server connection or a custom endpoint + model + API key, Test connection. ai_config_svc (private PlatformSetting ai_assistant_config, key encrypted via secret_box), resolved per reply and checked before the typing indicator. Key never returned (last 4 only) or audited; https public host names only; a saved key is only sent to the endpoint it was saved with. Nothing saved = AZURE_OPENAI_* env as before.",
+      "verification": "cd backend && python -m pytest tests/test_ai_assistant_config.py tests/test_ai_svc.py tests/test_support.py && cd ../frontend && npx tsc --noEmit",
+      "state": "passing",
+      "evidence": {
+        "tests": "tests/test_ai_assistant_config.py 22 (incl. 9 refused endpoints); with all AI, support-chat and ShurjoPay tests 128 passed on Postgres 16 (VPS throwaway containers)",
+        "frontend": "npx tsc --noEmit 0 errors; next lint clean",
+        "not_run": "not yet saved on beta (needs a Super Admin session); prod pending merge to main"
+      }
     }
   ]
 }

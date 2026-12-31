@@ -213,6 +213,16 @@ never logged) - set separately on `esim-backend` and `esim-backend-
 beta`'s Dokploy env config. See Rules.md. (No
 `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` - not needed now.)
 
+FR-C517: a Super Admin can override them from the admin console
+(`ai_config_svc`, one private `PlatformSetting` `ai_assistant_config`, key
+encrypted with `secret_box` like the ShurjoPay password). It holds a
+master on/off switch plus an optional custom connection; with nothing
+saved, the env vars above apply unchanged. `ai_svc` resolves the config on
+every reply (one primary-key read, no cache - so nothing depends on the
+single-instance deployment here), checked in `generate_and_post` before the
+typing indicator. A saved key is only ever sent to the endpoint it was
+saved with: a new endpoint needs the key typed again.
+
 ### Guardrails live in the service, not just the prompt
 FR-C510's refusal categories (refund/cancel/dispute/order-status) are
 checked in `ai_svc.py` itself after the model responds (a structured

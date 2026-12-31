@@ -16,6 +16,7 @@ import WalletReport from "@/components/admin/WalletReport";
 import PaymentMethodsCard from "@/components/admin/PaymentMethodsCard";
 import PackagePicker, { packLabel } from "@/components/PackagePicker";
 import ShurjoPayCard from "@/components/admin/ShurjoPayCard";
+import AiAssistantCard from "@/components/admin/AiAssistantCard";
 import LegalContentCard from "@/components/admin/LegalContentCard";
 import NotificationSettingsCard from "@/components/admin/NotificationSettingsCard";
 import SupportTab from "@/components/admin/SupportTab";
@@ -1136,6 +1137,12 @@ WARNING: this sync would have deactivated ${res.deactivation_candidates} product
           <div className="md:col-span-2">
             <ShurjoPayCard />
           </div>
+
+          {isSuperAdmin && (
+            <div className="md:col-span-2">
+              <AiAssistantCard />
+            </div>
+          )}
 
           <div className="md:col-span-2">
             <PaymentMethodsCard isSuperAdmin={isSuperAdmin} />

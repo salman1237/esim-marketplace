@@ -28,12 +28,12 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.models.support import SenderType, SupportTicket, TicketStatus
 from app.models.user import User
-from app.services import kb_svc, support_svc
+from app.services import ai_config_svc, kb_svc, support_svc
+from app.services.ai_config_svc import AIConfig
 from app.services.ws_manager import manager
 
 logger = get_logger(__name__)
@@ -171,9 +171,9 @@ async def _context_message(db: AsyncSession, ticket: SupportTicket) -> str:
     return "\n".join(lines)
 
 
-async def _complete(messages: list, *, allow_tools: bool) -> dict:
+async def _complete(messages: list, *, allow_tools: bool, config: AIConfig) -> dict:
     payload = {
-        "model": settings.AZURE_OPENAI_CHAT_DEPLOYMENT,
+        "model": config.deployment,
         "messages": messages,
         # gpt-5-mini is a reasoning model - this cap covers the internal
         # reasoning AND the visible reply combined (Architecture.md).
@@ -183,11 +183,55 @@ async def _complete(messages: list, *, allow_tools: bool) -> dict:
         "tools": TOOLS,
         "tool_choice": "auto" if allow_tools else "none",
     }
-    url = f"{settings.AZURE_OPENAI_ENDPOINT.rstrip('/')}/openai/v1/chat/completions"
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        res = await client.post(url, json=payload, headers={"Authorization": f"Bearer {settings.AZURE_OPENAI_API_KEY}"})
+    return await _post(config, payload, timeout=30.0)
+
+
+def _url(config: AIConfig) -> str:
+    return f"{config.endpoint.rstrip('/')}/openai/v1/chat/completions"
+
+
+async def _post(config: AIConfig, payload: dict, *, timeout: float) -> dict:
+    # follow_redirects stays off (httpx's default): the key goes to the
+    # endpoint an admin typed and nowhere a redirect points.
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        res = await client.post(_url(config), json=payload, headers={"Authorization": f"Bearer {config.api_key}"})
         res.raise_for_status()
         return res.json()
+
+
+async def check_connection(config: AIConfig) -> dict:
+    """One tiny request with the same parameters a real reply uses, so a
+    model that rejects them fails here rather than on a customer. Returns
+    {"ok", "message"}; never the key, never the provider's raw response."""
+    if not (config.endpoint and config.api_key and config.deployment):
+        return {"ok": False, "message": "No connection is configured"}
+    payload = {
+        "model": config.deployment,
+        "messages": [{"role": "user", "content": 'Reply with the JSON {"ok": true}.'}],
+        "max_completion_tokens": 200,
+        "reasoning_effort": "low",
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        data = await _post(config, payload, timeout=20.0)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        logger.warning("ai_connection_test_failed", status=code, endpoint=config.endpoint)
+        if code in (401, 403):
+            return {"ok": False, "message": f"The endpoint refused this API key ({code})"}
+        if code == 404:
+            return {"ok": False, "message": "Not found (404): check the endpoint URL and the model (deployment) name"}
+        if code == 400:
+            return {"ok": False, "message": "The model rejected the request (400): it may not support the settings the assistant uses"}
+        if code == 429:
+            return {"ok": False, "message": "The endpoint is rate-limiting (429): the connection works, try again shortly"}
+        return {"ok": False, "message": f"The endpoint answered with an error ({code})"}
+    except Exception as exc:
+        logger.warning("ai_connection_test_failed", error_type=type(exc).__name__, endpoint=config.endpoint)
+        return {"ok": False, "message": "Couldn't reach the endpoint: check the URL"}
+    if not isinstance(data, dict) or not data.get("choices"):
+        return {"ok": False, "message": "The endpoint answered, but not like an OpenAI chat model"}
+    return {"ok": True, "message": f"Connected: {config.deployment} answered"}
 
 
 def _to_refs(items: list, prefix: str, seen: dict) -> None:
@@ -240,13 +284,14 @@ async def _run_tool(db: AsyncSession, ticket: SupportTicket, name: str, args: di
     return result
 
 
-async def reply(db: AsyncSession, ticket: SupportTicket, history: list) -> Optional[dict]:
+async def reply(db: AsyncSession, ticket: SupportTicket, history: list, config: Optional[AIConfig] = None) -> Optional[dict]:
     """Returns {"body", "product_ids", "order_ids", "needs_human"}, or None
     if the AI couldn't produce a reply at all (not configured, the call
     failed, or it never reached an answer) - Non_Functional_Requirements:
     this degrades to "no AI reply, ticket waits for staff normally",
     never a reply pretending to be grounded."""
-    if not settings.azure_openai_configured:
+    config = config or await ai_config_svc.get_ai_config(db)
+    if not config.configured:
         return None
 
     messages = [
@@ -258,7 +303,7 @@ async def reply(db: AsyncSession, ticket: SupportTicket, history: list) -> Optio
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     try:
         for round_no in range(MAX_TOOL_ROUNDS + 1):
-            data = await _complete(messages, allow_tools=round_no < MAX_TOOL_ROUNDS)
+            data = await _complete(messages, allow_tools=round_no < MAX_TOOL_ROUNDS, config=config)
             for k in usage:
                 usage[k] += (data.get("usage") or {}).get(k, 0)
             msg = data["choices"][0]["message"]
@@ -338,10 +383,15 @@ async def generate_and_post(db: AsyncSession, ticket_id: str) -> None:
             return
         if ticket.messages[-1].sender_type != SenderType.CUSTOMER:
             return
+        # Before the typing indicator: with the assistant switched off in
+        # the admin console, the customer must not see "Triptel AI is typing".
+        config = await ai_config_svc.get_ai_config(db)
+        if not config.configured:
+            return
 
         await _typing(ticket.id)
         history = [m for m in (_message_for_model(m) for m in ticket.messages[-HISTORY_MESSAGES:]) if m]
-        result = await reply(db, ticket, history)
+        result = await reply(db, ticket, history, config)
         if not result:
             return
 
@@ -386,8 +436,10 @@ def maybe_auto_reply(ticket_id: str, *, is_customer_message: bool, ai_enabled: b
     notify_svc.notify_background - opens its own session, because the
     request's session closes as soon as the response returns. Both
     booleans are the caller's cheap, already-known check; generate_and_post
-    re-checks against a fresh read before calling the model."""
-    if not is_customer_message or not ai_enabled or not settings.azure_openai_configured:
+    re-checks against a fresh read before calling the model, and checks the
+    assistant is configured and switched on (an admin setting, so it needs
+    the database - not known here)."""
+    if not is_customer_message or not ai_enabled:
         return
 
     async def _run():

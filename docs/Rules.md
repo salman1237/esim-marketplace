@@ -131,6 +131,10 @@
   in a file, never logged (including in a request/response debug log of
   the Azure call itself - log token counts, not payloads), never put in a
   commit, a test fixture, or `claude-progress.md`/`DECISIONS.md` prose.
+- An admin-saved override (FR-C517, `ai_config_svc`) follows the same
+  rules: stored only encrypted, never returned to a browser (last 4
+  characters at most), never in an audit row, and only ever sent to the
+  endpoint it was saved with.
 - A credential that has ever appeared in a chat transcript, a screenshot,
   or anywhere outside the deploy environment's own secret store should be
   treated as exposed and rotated - don't wait for evidence of misuse.
