@@ -419,7 +419,10 @@
       "evidence": {
         "tests": "tests/test_ai_assistant_config.py 22 (incl. 9 refused endpoints); with all AI, support-chat and ShurjoPay tests 128 passed on Postgres 16 (VPS throwaway containers)",
         "frontend": "npx tsc --noEmit 0 errors; next lint clean",
-        "not_run": "not yet saved on beta (needs a Super Admin session); prod pending merge to main"
+        "not_run": "card not yet saved from a real Super Admin session",
+        "commit": "ff5d48d",
+        "ci": "green (52955777741, full suite)",
+        "prod_check": "PR #22 merged (ae10a9b); beta + triptel.co expose /admin/ai-assistant and /test (401 unauthenticated); esim-backend up with no errors; prod get_ai_config -> environment, enabled, configured, gpt-5-mini; no saved row"
       }
     }
   ]

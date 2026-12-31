@@ -1,6 +1,19 @@
 # claude-progress.md
 Session log. Read first at session start, update last at session end.
 
+## 2026-12-31 — FR-C517 AI assistant settings in the admin console (PR #22, on production)
+- Super Admin card "AI assistant (support chat)" next to ShurjoPay: AI replies
+  on/off; server connection or custom endpoint + model + key; Test connection;
+  back to server settings. `ai_config_svc` (private PlatformSetting
+  `ai_assistant_config`, key via secret_box), resolved per reply in `ai_svc`,
+  checked before the typing indicator.
+- Key never returned (last 4) or audited; https public host names only; a saved
+  key only goes to the endpoint it was saved with (new endpoint = key again).
+- Verified: 22 new + all AI/support/ShurjoPay tests (128) on Postgres 16; CI green
+  (52955777741); beta + prod expose the routes (401 without a token), no errors;
+  prod resolves to the server settings, on, configured, gpt-5-mini (nothing saved).
+- Not yet: saving the card from a real Super Admin session.
+
 ## 2026-12-22 — Android App Links for /track (PR #21, on production)
 - `frontend/public/.well-known/assetlinks.json` for co.triptel.app: Play app-signing
   key (DB:2C:19:…:93:E1) + upload key (BD:70:76:…:5D:B6). Play Console had both
